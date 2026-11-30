@@ -256,3 +256,11 @@ button:focus-visible, input:focus-visible, a:focus-visible, label:focus-within {
 .pdfbox { display: grid; justify-items: center; gap: .6rem; padding: 2.5rem 1rem; text-align: center; }
 .pdfbox .ico { font-size: 2.6rem; }
 .pdfbox p { margin: 0; color: var(--muted); }
+
+/* 계정 탈퇴 */
+.withdraw { margin-top: 1.5rem; border: 1px solid #f3c4c4; }
+.withdraw h2 { font-size: 1.05rem; }
+.withdraw .agree { display: flex; gap: .5rem; align-items: flex-start; font-size: .88rem; color: var(--muted); margin: .4rem 0 .8rem; }
+.withdraw .agree input { margin-top: .2rem; }
+.withdraw-warn { color: var(--red); font-weight: 600; margin-bottom: .8rem; }
+.withdraw .row-btns { display: flex; gap: .6rem; }
