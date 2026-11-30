@@ -572,3 +572,43 @@ def test_보호자가_탈퇴해도_여행자_서류는_그대로(env):
     assert guardian["id"] not in store.users and owner["id"] in store.users
     assert not store.documents[doc_id]["deleted_at"]
     assert call(api, "GET", "/api/guardians", OWNER)[1]["my_guardians"] == []
+
+
+def soc_lines(captured):
+    return [json.loads(l)["soc_activity"] for l in captured.splitlines() if l.startswith('{"soc_activity"')]
+
+
+def test_SOC_행동_로그는_성공한_행동만_sub와_실제_접속_IP로_남김(env, capsys):
+    api = env["api"]
+    xff = {"X-Forwarded-For": "6.6.6.6, 203.0.113.9"}          # 앞 값은 접속자가 꾸민 값, 마지막은 ALB가 붙인 값
+    capsys.readouterr()
+    assert call(api, "GET", "/api/me", OWNER, headers=xff)[0] == 200
+    status, body = upload(api, OWNER, "여권 제목", "passport.jpg", JPEG)
+    assert status == 201
+    assert call(api, "DELETE", f"/api/docs/{body['id']}", OWNER)[0] == 200
+    assert call(api, "POST", "/api/sos", OWNER, headers=xff)[0] == 200
+    call(api, "GET", "/api/me", GUARDIAN)
+    assert call(api, "POST", "/api/guardians", OWNER,
+                {"email": "guardian@example.com", "agree_rule": True}, headers=xff)[0] == 202
+    # 실패한 요청은 남기지 않음
+    assert call(api, "DELETE", f"/api/docs/{uuid.uuid4()}", OWNER)[0] == 404
+    assert call(api, "GET", "/api/me", "not-a-token")[0] == 401
+    # 탈퇴 (X-Forwarded-For가 이상하면 "-")
+    assert call(api, "DELETE", "/api/me", access_token("sub-owner", DELETE_SCOPE),
+                headers={"X-Forwarded-For": "garbage"})[0] == 200
+    out = capsys.readouterr().out
+    acts = [(a["action"], a["username"], a["ip"]) for a in soc_lines(out)]
+    assert acts == [
+        ("keeper_home_view", "sub-owner", "203.0.113.9"),
+        ("keeper_doc_upload", "sub-owner", "127.0.0.1"),
+        ("keeper_doc_delete", "sub-owner", "127.0.0.1"),
+        ("keeper_sos", "sub-owner", "203.0.113.9"),
+        ("keeper_home_view", "sub-guardian", "127.0.0.1"),
+        ("keeper_guardian_invite", "sub-owner", "203.0.113.9"),
+        ("keeper_withdraw", "sub-owner", "-"),
+    ]
+    # 한 줄에는 action·username·ip만. 제목·파일 이름·이메일은 없음
+    assert all(set(a) == {"action", "username", "ip"} for a in soc_lines(out))
+    soc_text = "\n".join(l for l in out.splitlines() if l.startswith('{"soc_activity"'))
+    for secret in ("여권 제목", "passport.jpg", "@example.com", "6.6.6.6"):
+        assert secret not in soc_text

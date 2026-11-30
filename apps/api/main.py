@@ -37,8 +37,11 @@
 import base64
 import email.parser
 import email.policy
+import functools
+import ipaddress
 import json
 import os
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -111,6 +114,40 @@ def parse_multipart(content_type, body):
 def doc_item(d):
     return {"id": d["id"], "title": d["doc_type"], "uploaded_at": d["uploaded_at"],
             "content_type": d.get("content_type")}
+
+
+def client_ip(forwarded_for, peer):
+    """접속자 공인 IP. X-Forwarded-For의 마지막 값을 쓴다.
+    앞단 프록시는 ALB 하나이고(api는 nginx를 거치지 않음), ALB가 실제 접속 IP를 맨 뒤에 붙인다.
+    앞쪽 값은 접속자가 요청 헤더에 직접 넣어 위조할 수 있어 쓰지 않는다. IP 모양이 아니면 "-"."""
+    candidates = [p.strip() for p in (forwarded_for or "").split(",") if p.strip()] or [peer or ""]
+    try:
+        return str(ipaddress.ip_address(candidates[-1]))
+    except ValueError:
+        return "-"
+
+
+def soc_activity(action):
+    """성공한 회원 행동을 SOC가 읽는 한 줄로 남긴다 (SOC 요청 11-30).
+    stdout → CloudWatch(/aws/containerinsights/keeper-eks/application) → SOC 읽기 역할.
+    username은 Cognito sub(UUID). 서류 제목·파일 이름·이메일·토큰은 넣지 않는다.
+    기록이 실패해도 서비스 응답은 그대로 나간다. 실패한 요청(HttpError)은 기록하지 않는다."""
+    def wrap(func):
+        @functools.wraps(func)
+        def inner(self, *args, **kwargs):
+            result = func(self, *args, **kwargs)
+            try:
+                line = {"soc_activity": {
+                    "action": action,
+                    "username": self.claims["sub"],
+                    "ip": client_ip(self.headers.get("X-Forwarded-For"), self.client_address[0]),
+                }}
+                print(json.dumps(line, ensure_ascii=False), file=sys.stdout, flush=True)
+            except Exception:  # noqa: BLE001  기록 실패로 응답을 막지 않는다
+                pass
+            return result
+        return inner
+    return wrap
 
 
 class ApiHandler(JsonHandler):
@@ -230,12 +267,14 @@ class ApiHandler(JsonHandler):
 
     # ---------- 공통 ----------
 
+    @soc_activity("keeper_home_view")
     def me(self):
         user = self.current_user()
         settle_requests(self.app.store, user.id, self.app.now())
         return {**user.to_dict(), **emergency_info(self.app.store, user.id),
                 "request_wait_seconds": int(REQUEST_WAIT.total_seconds())}   # 화면에 자동 비상 규칙을 보여 주기 위함
 
+    @soc_activity("keeper_withdraw")
     def me_delete(self):
         """탈퇴. 순서: 서류(vault: S3·데이터 키) → DB(익명화·삭제, 함수 하나) → Cognito(마지막).
         Cognito를 마지막에 지워야 중간에 실패해도 같은 토큰으로 다시 시도할 수 있다(인프라 요청).
@@ -278,6 +317,7 @@ class ApiHandler(JsonHandler):
         _, data = self.vault_json("GET", "/documents", user)
         return [doc_item(d) for d in data["documents"]]
 
+    @soc_activity("keeper_doc_upload")
     def docs_upload(self):
         user = self.current_user()
         try:
@@ -309,10 +349,12 @@ class ApiHandler(JsonHandler):
     def docs_view(self, doc_id):
         return self.vault_file(doc_id, self.current_user())
 
+    @soc_activity("keeper_doc_delete")
     def docs_delete(self, doc_id):
         _, data = self.vault_json("DELETE", f"/documents/{doc_id}", self.current_user())
         return data
 
+    @soc_activity("keeper_sos")
     def sos(self):
         user = self.current_user()
         store, now = self.app.store, self.app.now()
@@ -413,6 +455,7 @@ class ApiHandler(JsonHandler):
         return {"my_guardians": self.app.store.my_guardians(user.id),
                 "guarding": self.app.store.guarding(user.id)}
 
+    @soc_activity("keeper_guardian_invite")
     def guardians_add(self):
         user = self.current_user()
         body = self.json_body()
