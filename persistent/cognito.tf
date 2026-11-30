@@ -104,10 +104,12 @@ resource "aws_cognito_user_pool_client" "web" {
   generate_secret                      = false
   allowed_oauth_flows_user_pool_client = true
   allowed_oauth_flows                  = ["code"]
-  allowed_oauth_scopes                 = ["openid", "email", "profile"]
-  supported_identity_providers         = ["COGNITO"]
-  callback_urls                        = local.callback_urls
-  logout_urls                          = local.logout_urls
+  # aws.cognito.signin.user.admin: 탈퇴(DeleteUser)를 사용자 본인 토큰으로 부르기 위한 scope.
+  # api 역할에 Cognito 권한을 주지 않고, 본인 계정만 지울 수 있게 하는 방식(DB와 합의)
+  allowed_oauth_scopes         = ["openid", "email", "profile", "aws.cognito.signin.user.admin"]
+  supported_identity_providers = ["COGNITO"]
+  callback_urls                = local.callback_urls
+  logout_urls                  = local.logout_urls
 
   explicit_auth_flows = ["ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_USER_SRP_AUTH"]
 
