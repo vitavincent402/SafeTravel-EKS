@@ -69,8 +69,10 @@
             var lang = uiLang();
             if (lang) { q += "&lang=" + encodeURIComponent(lang); }
             if (opts && opts.reauth) { q += "&prompt=login"; }
+            /* 가입 인증 다시 하기: 클래식 화면은 미확인 사용자를 인증 화면으로 넘겨 주지 않아서 /confirm을 직접 연다 */
+            if (screen === "confirm" && opts && opts.username) { q += "&username=" + encodeURIComponent(opts.username); }
             /* signup·forgotPassword 화면도 같은 값을 넘기므로 끝나면 같은 방식(code + PKCE)으로 돌아온다. */
-            var path = screen === "signup" ? "/signup?" : screen === "forgotPassword" ? "/forgotPassword?" : "/oauth2/authorize?";
+            var path = screen === "signup" ? "/signup?" : screen === "forgotPassword" ? "/forgotPassword?" : screen === "confirm" ? "/confirm?" : "/oauth2/authorize?";
             var to = C.domain + path + q;
             if (replace) { location.replace(to); } else { location.assign(to); }
         });
