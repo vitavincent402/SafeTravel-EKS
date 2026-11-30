@@ -158,3 +158,9 @@ variable "cognito_login_domain" {
   type        = string
   default     = ""
 }
+
+variable "separate_db_accounts" {
+  description = "api·vault가 RDS 마스터 계정 대신 각자 DB 계정(keeper_api, keeper_vault)으로 접속할지. true면 계정별 비밀값을 만들고, 배포 때 설정 Job(마스터 계정으로 계정 생성 → schema.sql → grants.sql)이 먼저 돈다. 문제가 생기면 false로 되돌리면 앱이 다시 마스터 비밀값을 읽는다(DB에 만들어진 계정은 남지만 쓰지 않음)"
+  type        = bool
+  default     = false
+}

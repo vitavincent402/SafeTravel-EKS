@@ -82,7 +82,7 @@ locals {
 }
 
 data "aws_iam_policy_document" "irsa_trust" {
-  for_each = toset(["api", "vault"])
+  for_each = toset(concat(["api", "vault"], var.separate_db_accounts ? ["dbsetup"] : []))
 
   statement {
     effect  = "Allow"
@@ -118,7 +118,7 @@ resource "aws_iam_role_policy" "api" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue"]
-      Resource = [aws_db_instance.keeper.master_user_secret[0].secret_arn, aws_secretsmanager_secret.app.arn]
+      Resource = [local.db_secret_arn["api"], aws_secretsmanager_secret.app.arn]
     }]
   })
 }
@@ -153,8 +153,34 @@ resource "aws_iam_role_policy" "vault" {
       {
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue"]
-        Resource = [aws_db_instance.keeper.master_user_secret[0].secret_arn, aws_secretsmanager_secret.app.arn]
+        Resource = [local.db_secret_arn["vault"], aws_secretsmanager_secret.app.arn]
       }
     ]
+  })
+}
+
+# DB 설정 Job(배포 때 한 번): 마스터 비밀값으로 계정·테이블·권한을 만들고, 새 계정 비밀번호를 맞춘다.
+# 마스터 비밀값을 읽는 것은 이 역할뿐이다(분리 후 api·vault는 마스터 비밀값을 읽지 못함).
+resource "aws_iam_role" "dbsetup" {
+  count              = var.separate_db_accounts ? 1 : 0
+  name               = "${var.project}-dbsetup"
+  assume_role_policy = data.aws_iam_policy_document.irsa_trust["dbsetup"].json
+}
+
+resource "aws_iam_role_policy" "dbsetup" {
+  count = var.separate_db_accounts ? 1 : 0
+  name  = "dbsetup"
+  role  = aws_iam_role.dbsetup[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = ["secretsmanager:GetSecretValue"]
+      Resource = [
+        aws_db_instance.keeper.master_user_secret[0].secret_arn,
+        aws_secretsmanager_secret.db_account["api"].arn,
+        aws_secretsmanager_secret.db_account["vault"].arn,
+      ]
+    }]
   })
 }

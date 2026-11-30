@@ -91,13 +91,22 @@ spec:
             - name: DB_NAME
               value: {{ $root.Values.aws.dbName | quote }}
             - name: DB_SECRET_ARN        # 비밀번호 값이 아니라 위치만 전달. 파드가 IRSA로 직접 읽음
-              value: {{ $root.Values.aws.dbSecretArn | quote }}
+              {{- /* 계정 분리(dbAccounts.separate)면 앱별 DB 계정의 비밀값, 아니면 마스터 비밀값 */}}
+              {{- $dbSecret := $root.Values.aws.dbSecretArn }}
+              {{- if $root.Values.dbAccounts.separate }}
+              {{- $dbSecret = ternary $root.Values.dbAccounts.apiSecretArn $root.Values.dbAccounts.vaultSecretArn (eq $name "api") }}
+              {{- end }}
+              value: {{ $dbSecret | quote }}
             - name: APP_SECRET_ARN
               value: {{ $root.Values.aws.appSecretArn | quote }}
             {{- end }}
             {{- if eq $name "api" }}
             - name: VAULT_URL
               value: "http://keeper-vault:{{ $root.Values.apps.vault.port }}"
+            {{- if $root.Values.dbAccounts.separate }}
+            - name: SCHEMA_APPLY       # 테이블은 설정 Job이 만든다. api 계정은 만들 권한이 없고 있는지만 확인
+              value: "off"
+            {{- end }}
             - name: COGNITO_USER_POOL_ID
               value: {{ $root.Values.cognito.userPoolId | quote }}
             - name: COGNITO_CLIENT_ID

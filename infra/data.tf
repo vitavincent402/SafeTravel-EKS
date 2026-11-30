@@ -112,3 +112,35 @@ resource "aws_secretsmanager_secret_version" "app" {
   secret_id     = aws_secretsmanager_secret.app.id
   secret_string = jsonencode({ token_signing_key = random_password.token_signing_key.result })
 }
+
+# ---- Secrets Manager: api·vault 전용 DB 계정 (separate_db_accounts = true일 때만) ----
+# 계정 자체는 배포 때 설정 Job이 마스터 계정으로 만든다(charts/keeper/files/db_setup.py).
+# 앱 코드가 username·password 두 키를 읽으므로 마스터 비밀값과 같은 모양의 JSON으로 둔다.
+resource "random_password" "db_account" {
+  for_each = var.separate_db_accounts ? toset(["api", "vault"]) : toset([])
+  length   = 32
+  special  = false
+}
+
+resource "aws_secretsmanager_secret" "db_account" {
+  for_each                = var.separate_db_accounts ? toset(["api", "vault"]) : toset([])
+  name                    = "${var.project}/db-${each.key}"
+  recovery_window_in_days = 0 # 다음 구축 때 같은 이름을 바로 다시 쓰기 위해
+}
+
+resource "aws_secretsmanager_secret_version" "db_account" {
+  for_each  = var.separate_db_accounts ? toset(["api", "vault"]) : toset([])
+  secret_id = aws_secretsmanager_secret.db_account[each.key].id
+  secret_string = jsonencode({
+    username = "keeper_${each.key}"
+    password = random_password.db_account[each.key].result
+  })
+}
+
+locals {
+  # 앱이 읽을 DB 비밀값 위치: 분리하면 앱별 비밀값, 아니면 RDS 마스터 비밀값
+  db_secret_arn = {
+    api   = var.separate_db_accounts ? aws_secretsmanager_secret.db_account["api"].arn : aws_db_instance.keeper.master_user_secret[0].secret_arn
+    vault = var.separate_db_accounts ? aws_secretsmanager_secret.db_account["vault"].arn : aws_db_instance.keeper.master_user_secret[0].secret_arn
+  }
+}
