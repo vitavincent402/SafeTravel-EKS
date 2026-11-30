@@ -265,3 +265,10 @@ button:focus-visible, input:focus-visible, a:focus-visible, label:focus-within {
 .withdraw .agree input { margin-top: .2rem; }
 .withdraw-warn { color: var(--red); font-weight: 600; margin-bottom: .8rem; }
 .withdraw .row-btns { display: flex; gap: .6rem; }
+
+/* 가입 인증 다시 하기 (첫 화면) */
+.confirm-again { margin-top: .9rem; }
+.linkbtn { background: none; border: 0; padding: 0; color: #e3f4f3; text-decoration: underline; cursor: pointer; font: inherit; font-size: .9rem; }
+.confirm-form { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; max-width: 420px; }
+.confirm-form input { flex: 1; min-width: 200px; padding: .6rem .8rem; border-radius: 10px; border: 1px solid rgba(255,255,255,.5); font: inherit; }
+.confirm-hint { flex-basis: 100%; margin: 0; font-size: .82rem; color: #e3f4f3; }
