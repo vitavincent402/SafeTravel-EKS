@@ -113,6 +113,14 @@ resource "aws_iam_role_policy" "soc_reader" {
         Action   = ["cloudwatch:GetMetricData"]
         Resource = "*"
       },
+      {
+        # RDS 인스턴스 클래스 읽기(FreeableMemory를 전체 메모리 대비 %로 보려고). keeper-db 하나만, 읽기 전용.
+        # infra/가 매일 같은 이름으로 다시 만들므로 이름(ARN)으로 걸면 재구축 뒤에도 그대로 맞는다
+        Sid      = "DescribeKeeperDb"
+        Effect   = "Allow"
+        Action   = ["rds:DescribeDBInstances"]
+        Resource = "arn:aws:rds:${var.region}:${data.aws_caller_identity.this.account_id}:db:${var.name}-db"
+      },
     ]
   })
 }
