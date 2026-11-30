@@ -134,6 +134,8 @@
                 var email = String((body && body.email) || "").trim().toLowerCase();
                 var acc = ACCOUNTS.filter(function (a) { return a.email === email; })[0];
                 if (!email) { return err(400, "email required"); }
+                /* 실제 서버처럼 자동 비상 규칙 동의가 없으면 초대를 받지 않는다 */
+                if (!(body && body.agree_rule === true)) { return err(400, "agree_required"); }
                 if (acc && !s.guardians.some(function (g) { return g.id === acc.id; })) {
                     /* 실제 서버처럼 모두 수락 대기로 시작. 김보호는 보호자 탭에서 수락할 수 있다 */
                     s.guardians.push({ id: acc.id, name: acc.name, email: acc.email, status: "pending" });
