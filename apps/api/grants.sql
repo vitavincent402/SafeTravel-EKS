@@ -1,17 +1,16 @@
 -- grants.sql : DB 계정별 최소 권한 (api·vault·감사 조회)
 -- 근거: apps/api/store.py, apps/vault/store.py 의 SQL 문
 --
--- 실행 순서 (인프라 구축 Job, 매 구축마다):
---   1. 마스터: 계정 생성 (비밀번호는 Secrets Manager 값, 이 파일에 적지 않음)
---        keeper_migrate, keeper_api, keeper_vault : LOGIN + 비밀번호
+-- 실행 순서 (인프라 설정 Job, 매 구축마다, 모두 마스터 계정으로):
+--   1. 계정 생성 (비밀번호는 Secrets Manager 값, 이 파일에 적지 않음)
+--        keeper_api, keeper_vault : LOGIN + 비밀번호
 --        keeper_audit_ro : 이번에는 만들지 않음 (SOC 계정에서 프라이빗 DB로 닿을 길이 없음, 11-30 인프라와 결정)
---      마스터: REVOKE CREATE ON SCHEMA public FROM PUBLIC;
---              GRANT USAGE, CREATE ON SCHEMA public TO keeper_migrate;
---              GRANT USAGE ON SCHEMA public TO keeper_api, keeper_vault;
---              GRANT CONNECT ON DATABASE <DB 이름> TO 위 4개 계정;
---   2. keeper_migrate: schema.sql 실행 (테이블·함수 소유자가 keeper_migrate가 됨)
---      이미 있는 DB(복원)라면 테이블 7개와 함께 함수도 주인을 바꾼다: ALTER FUNCTION delete_account(uuid) OWNER TO keeper_migrate;
---   3. keeper_migrate: 이 파일 실행
+--      REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+--      GRANT USAGE ON SCHEMA public TO keeper_api, keeper_vault;
+--      GRANT CONNECT ON DATABASE <DB 이름> TO 위 2개 계정;
+--   2. schema.sql 실행 (테이블·함수 주인은 마스터)
+--   3. 이 파일 실행
+--   (11-30 인프라와 결정: 테이블 전용 계정 keeper_migrate는 쓰지 않음. 스냅샷 복원을 쓰게 되면 다시 검토)
 --   4. api 환경 변수 SCHEMA_APPLY=off (api는 테이블을 만들지 않고 있는지만 확인)
 --
 -- 규칙: schema.sql에 테이블을 추가하면 이 파일의 GRANT도 같은 PR에 추가한다.
