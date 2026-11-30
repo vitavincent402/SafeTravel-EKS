@@ -5,7 +5,7 @@
     --navy: #12304f; --navy-2: #1d4a73; --teal: #0f7c80; --teal-2: #19a3a0; --teal-l: #e3f4f3;
     --red: #d32f2f; --red-2: #b71c1c; --red-l: #fdecec; --green: #2e7d32; --green-l: #e6f4e7;
     --amber: #b7791f; --amber-l: #fff6e0;
-    --ink: #142233; --muted: #64748b; --line: #e2e8f0; --bg: #f3f6f9; --card: #ffffff;
+    --ink: #142233; --muted: #566479;  /* 11/30 Lighthouse: #64748b는 배경 #f3f6f9에서 대비 4.39 → 5.54 (기준 4.5) */ --line: #e2e8f0; --bg: #f3f6f9; --card: #ffffff;
     --shadow: 0 1px 2px rgba(16, 36, 64, .06), 0 8px 24px rgba(16, 36, 64, .08);
     --radius: 20px;
 }
@@ -49,14 +49,14 @@ button:focus-visible, input:focus-visible, a:focus-visible, label:focus-within {
 .center { text-align: center; padding-top: 18vh; }
 .card { background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); padding: 1.5rem; }
 .card h2 { display: flex; align-items: center; gap: .5rem; font-size: 1.15rem; margin: 0 0 1rem; }
-.card h2 .count { font-size: .8rem; font-weight: 700; color: var(--teal); background: var(--teal-l); border-radius: 999px; padding: .05rem .55rem; }
+.card h2 .count { font-size: .8rem; font-weight: 700; color: #0c6e72; background: var(--teal-l); border-radius: 999px; padding: .05rem .55rem; }
 .muted { color: var(--muted); }
 .small { font-size: .86rem; }
 .pill { display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .7rem; border-radius: 999px; font-size: .82rem; font-weight: 800; background: #eef2f6; color: var(--muted); }
 .pill::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; }
 .pill.green { background: var(--green-l); color: var(--green); }
-.pill.red { background: var(--red-l); color: var(--red); }
-.pill.amber { background: var(--amber-l); color: var(--amber); }
+.pill.red { background: var(--red-l); color: var(--red-2); }
+.pill.amber { background: var(--amber-l); color: #8a5a12; }  /* 대비 3.38 → 5.49 */
 
 /* ---------- 첫 화면 ---------- */
 .hero { position: relative; overflow: hidden; color: #fff; background: radial-gradient(1200px 500px at 85% -10%, rgba(25, 163, 160, .55), transparent 60%), linear-gradient(135deg, #0d2340 0%, var(--navy) 45%, var(--teal) 100%); }
@@ -173,7 +173,8 @@ button:focus-visible, input:focus-visible, a:focus-visible, label:focus-within {
 .person-head .leave { margin-left: auto; }
 .person .sub { margin: 0 0 1rem; color: var(--muted); font-size: .9rem; }
 .track { list-style: none; display: flex; gap: .4rem; padding: 0; margin: 0 0 1.1rem; }
-.track li { flex: 1; text-align: center; font-size: .78rem; font-weight: 700; color: #9aa8b6; }
+.track li { flex: 1; text-align: center; font-size: .78rem; font-weight: 600; color: var(--muted); }  /* #9aa8b6는 흰 배경에서 대비 부족 */
+.track li.on, .track li.red { font-weight: 800; }
 .track li::before { content: ""; display: block; height: 6px; margin-bottom: .35rem; border-radius: 999px; background: #e5ebf1; }
 .track li.on { color: var(--teal); }
 .track li.on::before { background: linear-gradient(90deg, var(--teal), var(--teal-2)); }
