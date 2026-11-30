@@ -30,6 +30,8 @@ variable "soc_reader_log_groups" {
     # 노드 시스템 로그(host: /var/log/messages 등)와 kubelet·containerd 로그(dataplane). persistent/log_groups.tf 에 있는데 빠져 있던 것
     "/aws/containerinsights/keeper-eks/dataplane", "/aws/containerinsights/keeper-eks/host",
     "/aws/rds/instance/keeper-db/postgresql",
+    # 계정 잠금 Lambda 로그(account_lock.tf). 그룹이 없어도(꺼짐) 권한은 이름으로 걸려 있어 문제없다
+    "/aws/lambda/keeper-account-lock",
   ]
 }
 
