@@ -101,3 +101,33 @@ CREATE INDEX IF NOT EXISTS idx_guardians_guardian   ON guardians (guardian_id);
 CREATE INDEX IF NOT EXISTS idx_documents_owner      ON documents (owner_id);
 CREATE INDEX IF NOT EXISTS idx_view_tokens_lookup   ON view_tokens (guardian_id, owner_id);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_time      ON audit_logs (occurred_at);
+
+-- 7. 탈퇴: 본인 계정 하나를 정해진 순서로 지우는 함수
+--    api는 감사 기록을 읽을 수 없게 막혀 있다(grants.sql). 감사 기록을 고치는 테이블 권한을 주는 대신
+--    이 함수 실행 권한만 준다. SECURITY DEFINER = 함수 주인(테이블 주인) 권한으로 실행.
+--    search_path를 고정해 다른 스키마에 같은 이름 테이블을 만들어 바꿔치기하는 것을 막는다.
+--    서류 파일(S3)은 DB가 지울 수 없으므로 api가 vault로 먼저 지운 뒤 부른다.
+--    반환: deleted / not_found / documents_remaining(아직 안 지운 서류가 있음)
+CREATE OR REPLACE FUNCTION delete_account(p_user_id uuid) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    -- 사용자 행을 잠가, 지우는 동안 새 서류·관계가 붙지 못하게 한다
+    PERFORM 1 FROM users WHERE id = p_user_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 'not_found';
+    END IF;
+    IF EXISTS (SELECT 1 FROM documents WHERE owner_id = p_user_id AND deleted_at IS NULL) THEN
+        RETURN 'documents_remaining';
+    END IF;
+    -- 감사 기록은 남기고 누가·어느 서류인지만 지운다 (audit_logs가 documents를 RESTRICT로 참조하므로 먼저)
+    UPDATE audit_logs SET actor_id = NULL WHERE actor_id = p_user_id;
+    UPDATE audit_logs SET document_id = NULL
+        WHERE document_id IN (SELECT id FROM documents WHERE owner_id = p_user_id);
+    DELETE FROM documents WHERE owner_id = p_user_id;
+    -- 보호자 관계·비상 상태·열람 요청·열람 토큰은 ON DELETE CASCADE로 함께 지워진다
+    DELETE FROM users WHERE id = p_user_id;
+    INSERT INTO audit_logs (actor_id, document_id, action, result) VALUES (NULL, NULL, 'account_delete', 'allowed');
+    RETURN 'deleted';
+END $$;
+-- 함수는 기본으로 누구나 실행할 수 있으므로 막고, grants.sql에서 keeper_api에만 준다
+REVOKE ALL ON FUNCTION delete_account(uuid) FROM PUBLIC;
