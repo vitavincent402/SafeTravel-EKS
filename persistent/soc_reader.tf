@@ -25,8 +25,10 @@ variable "soc_reader_log_groups" {
   type        = list(string)
   default = [
     "/aws/eks/keeper-eks/cluster", "aws-waf-logs-keeper", "aws-waf-logs-cognito",
-    # 파드 로그·CPU/메모리(application·performance)와 DB 로그. infra/observability.tf 를 켜면 생긴다
+    # 파드 로그·CPU/메모리(application·performance)와 DB 로그. infra/observability.tf 를 켜면 기록이 쌓인다
     "/aws/containerinsights/keeper-eks/application", "/aws/containerinsights/keeper-eks/performance",
+    # 노드 시스템 로그(host: /var/log/messages 등)와 kubelet·containerd 로그(dataplane). persistent/log_groups.tf 에 있는데 빠져 있던 것
+    "/aws/containerinsights/keeper-eks/dataplane", "/aws/containerinsights/keeper-eks/host",
     "/aws/rds/instance/keeper-db/postgresql",
   ]
 }
@@ -93,6 +95,14 @@ resource "aws_iam_role_policy" "soc_reader" {
         Effect   = "Allow"
         Action   = ["s3:ListBucket"]
         Resource = aws_s3_bucket.alb_logs.arn
+      },
+      {
+        # CloudTrail 이벤트 기록(최근 90일 관리 이벤트: AssumeRole, IAM 변경, 보안 그룹 변경, KMS 복호화 등) 조회.
+        # 계정에 별도 trail이 없어 이 API가 유일한 CloudTrail 조회 경로다. 리소스 단위로 제한할 수 없는 API라 "*"(읽기 전용)
+        Sid      = "ReadCloudTrailEventHistory"
+        Effect   = "Allow"
+        Action   = ["cloudtrail:LookupEvents"]
+        Resource = "*"
       },
       {
         # 노드(EC2) CPU·네트워크·디스크 I/O 지표 읽기용. GetMetricData는 지표 단위로 제한할 수 없어 계정의 모든 지표를 읽을 수 있다(읽기 전용)
