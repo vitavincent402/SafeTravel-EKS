@@ -121,6 +121,15 @@ resource "aws_iam_role_policy" "soc_reader" {
         Action   = ["rds:DescribeDBInstances"]
         Resource = "arn:aws:rds:${var.region}:${data.aws_caller_identity.this.account_id}:db:${var.name}-db"
       },
+      {
+        # 계정 잠금 시험용: 이메일로 사용자(sub/UUID)를 찾고, 관리자 그룹인지 확인(SOC 요청). keeper-users 풀 하나만, 읽기 전용.
+        # 주의: ListUsers는 IAM으로 필터를 강제할 수 없어 풀의 모든 사용자 속성(이메일 등)을 읽을 수 있다.
+        # "이메일 정확히 일치 1건만 조회, 결과 저장 안 함"은 SOC 쪽 약속이다. 조회 기록은 CloudTrail에 남는다
+        Sid      = "LookupKeeperUser"
+        Effect   = "Allow"
+        Action   = ["cognito-idp:ListUsers", "cognito-idp:AdminListGroupsForUser"]
+        Resource = aws_cognito_user_pool.users.arn
+      },
     ]
   })
 }
