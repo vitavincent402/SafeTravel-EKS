@@ -81,7 +81,7 @@ resource "aws_sqs_queue_policy" "account_lock" {
 resource "aws_iam_role" "account_lock" {
   for_each    = local.account_lock
   name        = "${var.name}-account-lock-role"
-  description = "SOC가 승인한 Cognito 계정 잠금/해제 (대기열 소비자)"
+  description = "Cognito account lock/unlock consumer approved by SOC (queue consumer)"
   assume_role_policy = jsonencode({
     Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Principal = { Service = "lambda.amazonaws.com" }, Action = "sts:AssumeRole" }]
