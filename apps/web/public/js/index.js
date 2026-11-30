@@ -22,6 +22,8 @@
         }
     }
 
+    /* 탈퇴 본인 확인 중 로그아웃하고 돌아온 경우: 바로 로그인 화면으로 (비밀번호 다시 입력) */
+    if (window.stAuth && window.stAuth.resumeReauth()) { return; }
     if (!api.isLoggedIn()) { showLogin(); return; }
 
     api.call("GET", "/api/me").then(function (r) {
