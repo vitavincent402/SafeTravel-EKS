@@ -11,7 +11,7 @@
         reauth_required: "본인 확인 시간(5분)이 지났어요. 처음부터 다시 해 주세요.",
         scope_missing: "탈퇴에 필요한 로그인 설정이 아직 준비되지 않았어요. 다시 로그인한 뒤 시도해 주세요.",
         documents_remaining: "그 사이 새로 올린 서류가 있어요. 한 번 더 눌러 주세요.",
-        cognito_delete_failed: "로그인 계정을 지우다 실패했어요. 한 번 더 누르면 이어서 지워져요."
+        cognito_delete_failed: "서류와 기록은 지워졌고 로그인 계정 삭제만 실패했어요. 한 번 더 누르면 이어서 지워져요."
     };
     function flag(v) { try { if (v === undefined) { return sessionStorage.getItem(FLAG); } if (v) { sessionStorage.setItem(FLAG, v); } else { sessionStorage.removeItem(FLAG); } } catch (e) { /* 저장 불가 */ } return null; }
 
@@ -21,7 +21,7 @@
         var c = el("section", "card withdraw");
         c.id = "withdrawCard";
         c.appendChild(el("h2", null, "계정 탈퇴"));
-        c.appendChild(el("p", "desc", "탈퇴하면 올린 서류, 보호자 관계, 비상·열람 기록이 지워지고 되돌릴 수 없어요. 감사 기록은 누구인지 알 수 없게 바꿔 남겨요."));
+        c.appendChild(el("p", "desc", "탈퇴하면 올린 서류, 보호자 관계, 로그인 계정이 지워지고 되돌릴 수 없어요. 감사 기록은 이름 없이 남아요."));
         var box = el("div", "withdraw-body");
         c.appendChild(box);
         main.appendChild(c);
@@ -32,7 +32,7 @@
         var agree = el("label", "agree");
         var cb = el("input"); cb.type = "checkbox"; cb.id = "wdAgree";
         agree.appendChild(cb);
-        agree.appendChild(el("span", null, " 서류와 기록이 모두 지워지고 되돌릴 수 없다는 것을 이해했어요."));
+        agree.appendChild(el("span", null, " 서류·보호자 관계·로그인 계정이 지워지고 되돌릴 수 없다는 것을 이해했어요."));
         box.appendChild(agree);
         var go = el("button", "btn ghost-red", "비밀번호 확인하고 탈퇴");
         go.type = "button";
@@ -64,6 +64,7 @@
                     setTimeout(function () { if (api.isMock()) { location.assign("/"); } else { window.stAuth.logout(); } }, 1500);
                     return;
                 }
+                if (r.status === 401) { flag(null); kp.toast("로그인이 끝났어요. 다시 로그인한 뒤 탈퇴해 주세요."); setTimeout(function () { location.replace("/"); }, 1500); return; }
                 var code = r.data && r.data.error;
                 kp.toast(MSG[code] || kp.errText(r));
                 if (code === "reauth_required" || code === "scope_missing") { flag(null); start(box); return; }

@@ -232,7 +232,7 @@ def test_account_delete_flow(context):
     """안내 체크 없이는 진행 안 됨 → (체험 모드는 비밀번호 재입력 대신) 최종 확인 → 그만두기 → 다시 → 탈퇴 → 첫 화면."""
     pg = traveler(context)
     wd = pg.locator("#withdrawCard")
-    expect(wd).to_contain_text("되돌릴 수 없어요")
+    expect(wd).to_contain_text("로그인 계정이 지워지고")
     wd.get_by_role("button", name="비밀번호 확인하고 탈퇴").click()
     expect(pg.locator("#toast")).to_contain_text("체크해 주세요")
     expect(wd.get_by_role("button", name="탈퇴하기")).to_have_count(0)
