@@ -4,10 +4,10 @@
 -- 실행 순서 (인프라 구축 Job, 매 구축마다):
 --   1. 마스터: 계정 생성 (비밀번호는 Secrets Manager 값, 이 파일에 적지 않음)
 --        keeper_migrate, keeper_api, keeper_vault : LOGIN + 비밀번호
---        keeper_audit_ro : LOGIN, 비밀번호 없음, GRANT rds_iam TO keeper_audit_ro (IAM 인증)
+--        keeper_audit_ro : 이번에는 만들지 않음 (SOC 계정에서 프라이빗 DB로 닿을 길이 없음, 11-30 인프라와 결정)
 --      마스터: REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 --              GRANT USAGE, CREATE ON SCHEMA public TO keeper_migrate;
---              GRANT USAGE ON SCHEMA public TO keeper_api, keeper_vault, keeper_audit_ro;
+--              GRANT USAGE ON SCHEMA public TO keeper_api, keeper_vault;
 --              GRANT CONNECT ON DATABASE <DB 이름> TO 위 4개 계정;
 --   2. keeper_migrate: schema.sql 실행 (테이블 소유자가 keeper_migrate가 됨)
 --   3. keeper_migrate: 이 파일 실행
@@ -43,7 +43,9 @@ GRANT INSERT ON audit_logs TO keeper_vault;                                     
 -- users: vault는 사용하지 않음
 
 -- ---------- keeper_audit_ro (SOC 감사 로그 조회) ----------
-GRANT SELECT ON audit_logs TO keeper_audit_ro;
+-- 계정을 만들지 않으므로 GRANT도 하지 않는다 (없는 계정에 GRANT하면 오류로 설정 Job이 멈춤).
+-- 다시 쓰게 되면 계정을 만든 뒤 아래 줄을 살린다.
+-- GRANT SELECT ON audit_logs TO keeper_audit_ro;
 
 -- ---------- 적용 후 확인 (모두 permission denied여야 정상, 지워지지 않게 ROLLBACK) ----------
 -- BEGIN; SET LOCAL ROLE keeper_api;   SELECT 1 FROM audit_logs LIMIT 1; ROLLBACK;
