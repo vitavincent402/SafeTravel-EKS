@@ -6,6 +6,8 @@
 
 [공통]
   GET  /api/me                              {id, email, name, role, emergency, emergency_since, emergency_reason}
+  DELETE /api/me                            탈퇴 {deleted: true}  (액세스 토큰 + scope aws.cognito.signin.user.admin
+                                            + 5분 안에 비밀번호 재입력(auth_time). Cognito 계정 삭제도 api가 함)
 [여행자]
   GET  /api/docs                            [{id, title, uploaded_at, content_type}]
   POST /api/docs   (multipart: title, file) {id}
@@ -51,21 +53,43 @@ from web import HttpError, JsonHandler, RawResponse, log, make_server, routes
 
 UUID = r"[0-9a-fA-F-]{36}"
 MAX_FILE_BYTES = 5 * 1024 * 1024  # 서류 최대 크기 (vault와 같은 값)
+# Cognito DeleteUser는 이 scope가 든 액세스 토큰만 받는다 (인프라와 결정: 본인 토큰으로 삭제)
+DELETE_SCOPE = "aws.cognito.signin.user.admin"
+# 탈퇴는 최근에 비밀번호를 다시 입력한 토큰만 받는다 (WEB 제안: 오래된·탈취한 토큰으로 탈퇴 방지).
+# 토큰을 새로 고쳐도 auth_time은 처음 로그인 시각 그대로라, 화면의 reauth(prompt=login)를 거쳐야 통과한다
+REAUTH_MAX_AGE_SECONDS = 300
 
 
 def utcnow():
     return datetime.now(timezone.utc)
 
 
+class CognitoAccount:
+    """사용자 본인 액세스 토큰으로 Cognito 계정을 지운다.
+    DeleteUser는 AWS 자격 증명이 아니라 토큰으로 인증하는 API라 서명하지 않는다(UNSIGNED).
+    그래서 api 역할(IRSA)에 Cognito 권한을 주지 않아도 되고, 다른 사람 계정은 지울 수 없다."""
+
+    def __init__(self, region):
+        import boto3
+        from botocore import UNSIGNED
+        from botocore.config import Config
+        self.client = boto3.client("cognito-idp", region_name=region, config=Config(
+            signature_version=UNSIGNED, connect_timeout=5, read_timeout=10, retries={"max_attempts": 2}))
+
+    def delete_user(self, access_token):
+        self.client.delete_user(AccessToken=access_token)
+
+
 class App:
     """서버가 쓰는 부품 묶음. 시험에서는 가짜 부품을 넣는다."""
 
-    def __init__(self, verifier=None, store=None, vault=None, ensure_ready=None, now=utcnow):
+    def __init__(self, verifier=None, store=None, vault=None, ensure_ready=None, now=utcnow, cognito=None):
         self.verifier = verifier
         self.store = store
         self.vault = vault
         self.ensure_ready = ensure_ready or (lambda: True)
         self.now = now
+        self.cognito = cognito
 
 
 def parse_multipart(content_type, body):
@@ -95,6 +119,7 @@ class ApiHandler(JsonHandler):
         ("GET", r"/healthz", "healthz"),
         ("GET", r"/api/healthz", "api_healthz"),
         ("GET", r"/api/me", "me"),
+        ("DELETE", r"/api/me", "me_delete"),
         # 여행자
         ("GET", r"/api/docs", "docs_list"),
         ("POST", r"/api/docs", "docs_upload"),
@@ -138,6 +163,7 @@ class ApiHandler(JsonHandler):
         except KeysUnavailable as e:
             log("jwks_unavailable", error=str(e))
             raise HttpError(503, "login temporarily unavailable") from e
+        self.claims, self.token = claims, token  # 탈퇴에서 scope 확인과 Cognito 삭제에 씀
         if app.store is None or not app.ensure_ready():
             raise HttpError(503, "database not ready")
         try:
@@ -209,6 +235,41 @@ class ApiHandler(JsonHandler):
         settle_requests(self.app.store, user.id, self.app.now())
         return {**user.to_dict(), **emergency_info(self.app.store, user.id),
                 "request_wait_seconds": int(REQUEST_WAIT.total_seconds())}   # 화면에 자동 비상 규칙을 보여 주기 위함
+
+    def me_delete(self):
+        """탈퇴. 순서: 서류(vault: S3·데이터 키) → DB(익명화·삭제, 함수 하나) → Cognito(마지막).
+        Cognito를 마지막에 지워야 중간에 실패해도 같은 토큰으로 다시 시도할 수 있다(인프라 요청).
+        Cognito만 실패하면 다시 부를 때 빈 계정이 잠깐 생겼다가 같은 순서로 다시 지워진다."""
+        user = self.current_user()
+        app = self.app
+        scopes = str(self.claims.get("scope") or "").split()
+        if self.claims.get("token_use") != "access" or DELETE_SCOPE not in scopes:
+            app.store.audit(user.id, "account_delete", "denied", "scope_missing")
+            raise HttpError(403, "scope_missing")
+        auth_time = self.claims.get("auth_time")
+        age = app.now().timestamp() - auth_time if isinstance(auth_time, (int, float)) else None
+        if age is None or not (-60 <= age <= REAUTH_MAX_AGE_SECONDS):  # 시계 차이 1분은 봐 줌
+            app.store.audit(user.id, "account_delete", "denied", "reauth_required")
+            raise HttpError(403, "reauth_required")
+        if app.cognito is None:
+            raise HttpError(503, "cognito not configured")
+        # 1) 서류: vault의 삭제를 그대로 쓴다 (주인 확인, S3 삭제, 데이터 키 비움, 감사 기록)
+        _, data = self.vault_json("GET", "/documents", user)
+        for d in data["documents"]:
+            self.vault_json("DELETE", f"/documents/{d['id']}", user)
+        # 2) DB: 감사 기록 익명화 → 서류 행 → 사용자(관계·비상·요청·토큰은 CASCADE)
+        result = app.store.delete_account(user.id)
+        if result != "deleted":  # documents_remaining: 그 사이 새로 올린 서류가 있음. 다시 시도하면 됨
+            log("account_delete_incomplete", result=result)
+            raise HttpError(409, result or "delete_failed")
+        # 3) Cognito
+        try:
+            app.cognito.delete_user(self.token)
+        except Exception as e:  # noqa: BLE001
+            log("cognito_delete_failed", error=type(e).__name__)
+            raise HttpError(502, "cognito_delete_failed") from e
+        log("account_deleted")
+        return {"deleted": True}
 
     # ---------- 여행자 ----------
 
@@ -419,9 +480,13 @@ def build_app_from_env():
     env = os.environ
     region = env.get("AWS_REGION", "ap-northeast-2")
 
-    verifier = None
+    verifier, cognito = None, None
     if env.get("COGNITO_USER_POOL_ID") and env.get("COGNITO_CLIENT_ID"):
         verifier = CognitoVerifier(region, env["COGNITO_USER_POOL_ID"], env["COGNITO_CLIENT_ID"])
+        try:
+            cognito = CognitoAccount(region)
+        except Exception as e:  # noqa: BLE001
+            log("cognito_client_failed", error=type(e).__name__)
     else:
         log("config_missing", missing="COGNITO_USER_POOL_ID/COGNITO_CLIENT_ID")
 
@@ -478,7 +543,7 @@ def build_app_from_env():
     else:
         log("config_missing", missing="DB_HOST/DB_SECRET_ARN")
 
-    return App(verifier, store, vault, ensure_ready)
+    return App(verifier, store, vault, ensure_ready, cognito=cognito)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,8 @@ SQL = {
         RETURNING id::text AS id, email, name, {_IS_GUARDIAN}""",
     "user_by_sub": f"SELECT id::text AS id, email, name, {_IS_GUARDIAN} FROM users WHERE cognito_sub = %s",
     "user_by_email": "SELECT id::text AS id, email, name FROM users WHERE email = %s",
+    # 탈퇴: schema.sql의 delete_account 함수 (api는 이 함수 실행 권한만 가짐)
+    "delete_account": "SELECT delete_account(%s) AS result",
     # ---- 보호자 ----
     "add_guardian": """
         INSERT INTO guardians (owner_id, guardian_id) VALUES (%s, %s)
@@ -137,6 +139,10 @@ class PgStore(PgBase):
 
     def user_by_email(self, email):
         return self._one(SQL["user_by_email"], (email,))
+
+    def delete_account(self, user_id):
+        """deleted / not_found / documents_remaining (서류는 vault로 먼저 지워야 함)"""
+        return self._value(SQL["delete_account"], (user_id,))
 
     def add_guardian(self, owner_id, guardian_id):
         return self._one(SQL["add_guardian"], (owner_id, guardian_id)) is not None
@@ -276,6 +282,33 @@ class MemoryStore:
     def user_by_email(self, email):
         u = next((u for u in self.users.values() if u["email"] == email), None)
         return self._pub(u) if u else None
+
+    def delete_account(self, user_id):
+        """schema.sql의 delete_account 함수와 같은 순서·결과."""
+        with self.lock:
+            if user_id not in self.users:
+                return "not_found"
+            mine = [d for d in self.documents.values() if d["owner_id"] == user_id]
+            if any(not d["deleted_at"] for d in mine):
+                return "documents_remaining"
+            doc_ids = {d["id"] for d in mine}
+            for a in self.audits:
+                if a["actor_id"] == user_id:
+                    a["actor_id"] = None
+                if a["document_id"] in doc_ids:
+                    a["document_id"] = None
+            for doc_id in doc_ids:
+                del self.documents[doc_id]
+            for o, g in list(self.guardians):  # 아래는 DB에서는 ON DELETE CASCADE
+                if user_id in (o, g):
+                    self.remove_guardian(o, g)
+            self.emergency.pop(user_id, None)
+            self.requests = [r for r in self.requests if user_id not in (r["owner_id"], r["guardian_id"])]
+            self.tokens = [t for t in self.tokens if user_id not in (t["owner_id"], t["guardian_id"])]
+            del self.users[user_id]
+            self.audits.append({"actor_id": None, "action": "account_delete", "result": "allowed",
+                                "deny_reason": None, "document_id": None})
+            return "deleted"
 
     def add_guardian(self, owner_id, guardian_id):
         if owner_id == guardian_id:

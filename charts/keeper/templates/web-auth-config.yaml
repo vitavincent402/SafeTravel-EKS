@@ -14,7 +14,7 @@ data:
     window.ST_AUTH = {
         domain: {{ .Values.cognito.loginDomain | trimSuffix "/" | toJson }},
         clientId: {{ .Values.cognito.clientId | toJson }},
-        scope: "openid email profile",
+        scope: "openid email profile aws.cognito.signin.user.admin",
         redirectPath: "/auth/callback.html",
         logoutPath: "/"
     };

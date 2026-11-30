@@ -220,6 +220,7 @@
     }
 
     kp.requireRole("guardian").then(function (me) {
+        window.keeperWithdraw.init();
         kp.topbar(me.name, "보호자");
         window.keeperInvites.load();
         poll();

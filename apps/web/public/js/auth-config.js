@@ -5,7 +5,7 @@
 window.ST_AUTH = {
     domain: "",
     clientId: "",
-    scope: "openid email profile",
+    scope: "openid email profile aws.cognito.signin.user.admin",
     redirectPath: "/auth/callback.html",
     logoutPath: "/"
 };

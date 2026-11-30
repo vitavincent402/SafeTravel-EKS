@@ -53,9 +53,10 @@ PEOPLE = {  # Cognito에 있는 사람들 (userInfo가 돌려주는 값)
 TOKEN_TO_SUB = {}
 
 
-def access_token(sub):
+def access_token(sub, scope="openid email profile", auth_age=0):
     now = int(time.time())
-    tok = jwt.encode({"sub": sub, "client_id": CLIENT, "token_use": "access", "scope": "openid email profile",
+    tok = jwt.encode({"sub": sub, "client_id": CLIENT, "token_use": "access", "scope": scope,
+                      "auth_time": now - auth_age,
                       "iss": ISSUER, "iat": now, "exp": now + 3600}, _priv, algorithm="RS256",
                      headers={"kid": "k1"})
     TOKEN_TO_SUB[tok] = sub
@@ -106,6 +107,20 @@ class FakeS3:
         self.objects.pop(Key, None)
 
 
+class FakeCognito:
+    """DeleteUser 흉내. 불릴 때 DB에 그 사람이 아직 남아 있는지도 기록한다(순서 확인용)."""
+
+    def __init__(self, store):
+        self.store, self.calls, self.fail_next = store, [], False
+
+    def delete_user(self, access_token):
+        sub = TOKEN_TO_SUB[access_token]
+        self.calls.append({"sub": sub, "db_row_left": self.store.user_by_sub(sub) is not None})
+        if self.fail_next:
+            self.fail_next = False
+            raise RuntimeError("cognito down")
+
+
 class Clock:
     def __init__(self):
         self.t = datetime.now(timezone.utc).replace(microsecond=0)
@@ -127,11 +142,13 @@ def env():
     vault_url = f"http://127.0.0.1:{vsrv.server_address[1]}"
     verifier = CognitoVerifier(REGION, POOL, CLIENT, fetch_jwks=lambda: {"keys": [_jwk]},
                                fetch_userinfo=fake_userinfo)
-    asrv = make_server(ApiHandler, App(verifier, store, VaultClient(vault_url, SIGNING_KEY), now=clock),
+    cognito = FakeCognito(store)
+    asrv = make_server(ApiHandler, App(verifier, store, VaultClient(vault_url, SIGNING_KEY), now=clock,
+                                       cognito=cognito),
                        0, host="127.0.0.1")
     threading.Thread(target=asrv.serve_forever, daemon=True).start()
     yield {"api": f"http://127.0.0.1:{asrv.server_address[1]}", "vault": vault_url,
-           "store": store, "s3": s3, "clock": clock, "kms": kms}
+           "store": store, "s3": s3, "clock": clock, "kms": kms, "cognito": cognito}
     asrv.shutdown()
     vsrv.shutdown()
 
@@ -464,3 +481,75 @@ def test_업로드_성공도_연결_순번과_크기만_로그에_남긴다(env,
     assert ev[0]["file_bytes"] == len(PNG) and ev[0]["body_bytes"] > len(PNG)
     assert ev[0]["conn_request_no"] >= 1
     assert "비밀제목" not in out and "secret-name" not in out  # 제목·파일 이름은 남기지 않는다
+
+# ---------- 탈퇴 ----------
+
+DELETE_SCOPE = "openid email profile aws.cognito.signin.user.admin"
+
+
+def test_탈퇴_scope_없으면_아무것도_지우지_않음(env):
+    api, store = env["api"], env["store"]
+    owner, _, doc_id = setup_people(env)
+    assert call(api, "DELETE", "/api/me", OWNER) == (403, {"error": "scope_missing"})
+    assert owner["id"] in store.users and not store.documents[doc_id]["deleted_at"]
+    assert len(env["s3"].objects) == 1 and env["cognito"].calls == []
+
+
+def test_탈퇴_서류_관계_토큰_삭제하고_감사기록은_익명으로_남김(env):
+    api, store, s3 = env["api"], env["store"], env["s3"]
+    owner, guardian, doc_id = setup_people(env)
+    upload(api, OWNER, "보험", "ins.jpg", JPEG)
+    # 비상 → 보호자 열람(감사 기록에 서류 id가 남음)
+    call(api, "POST", "/api/sos", OWNER)
+    vt = call(api, "POST", "/api/guardian/view-token", GUARDIAN, {"user_id": owner["id"]})[1]["view_token"]
+    assert call(api, "GET", f"/api/guardian/docs/{doc_id}", GUARDIAN, view_token=vt)[0] == 200
+    audits_before = len(store.audits)
+
+    tok = access_token("sub-owner", DELETE_SCOPE)
+    assert call(api, "DELETE", "/api/me", tok) == (200, {"deleted": True})
+
+    assert owner["id"] not in store.users and guardian["id"] in store.users   # 보호자 계정은 그대로
+    assert store.documents == {} and s3.objects == {}                         # 서류 행·파일 모두 없음
+    assert store.guardians == [] and store.tokens == [] and owner["id"] not in store.emergency
+    assert all(a["actor_id"] != owner["id"] for a in store.audits)            # 누가 했는지 지움
+    assert all(a["document_id"] is None for a in store.audits)                # 어느 서류인지 지움
+    assert len(store.audits) > audits_before                                  # 기록 자체는 남음(삭제 기록 추가)
+    assert store.audits[-1] == {"actor_id": None, "action": "account_delete", "result": "allowed",
+                                "deny_reason": None, "document_id": None}
+    # 보호자가 본 기록은 보호자 이름으로 남음 (서류 id만 비움)
+    assert any(a["actor_id"] == guardian["id"] and a["action"] == "document_view" for a in store.audits)
+    # Cognito는 DB를 다 지운 뒤 마지막에 한 번
+    assert env["cognito"].calls == [{"sub": "sub-owner", "db_row_left": False}]
+    assert call(api, "GET", "/api/guardian/travelers", GUARDIAN) == (200, [])
+    # 남은 열람 토큰으로도 볼 수 없음
+    assert call(api, "GET", f"/api/guardian/docs/{doc_id}", GUARDIAN, view_token=vt)[0] == 404
+
+
+def test_탈퇴_Cognito_실패하면_502이고_다시_하면_끝남(env):
+    api, store = env["api"], env["store"]
+    owner, _, _ = setup_people(env)
+    env["cognito"].fail_next = True
+    tok = access_token("sub-owner", DELETE_SCOPE)
+    assert call(api, "DELETE", "/api/me", tok) == (502, {"error": "cognito_delete_failed"})
+    assert owner["id"] not in store.users                     # DB는 이미 지워짐
+    assert call(api, "DELETE", "/api/me", tok) == (200, {"deleted": True})   # 같은 토큰으로 재시도
+    assert store.user_by_sub("sub-owner") is None             # 재시도 때 생긴 빈 계정도 지워짐
+    assert len(env["cognito"].calls) == 2
+
+
+def test_탈퇴_비밀번호_재입력이_5분_넘으면_거부(env):
+    api, store = env["api"], env["store"]
+    owner, _, doc_id = setup_people(env)
+    old = access_token("sub-owner", DELETE_SCOPE, auth_age=600)   # 10분 전에 로그인한 토큰
+    assert call(api, "DELETE", "/api/me", old) == (403, {"error": "reauth_required"})
+    assert owner["id"] in store.users and not store.documents[doc_id]["deleted_at"]
+    assert env["cognito"].calls == []
+
+
+def test_보호자가_탈퇴해도_여행자_서류는_그대로(env):
+    api, store = env["api"], env["store"]
+    owner, guardian, doc_id = setup_people(env)
+    assert call(api, "DELETE", "/api/me", access_token("sub-guardian", DELETE_SCOPE)) == (200, {"deleted": True})
+    assert guardian["id"] not in store.users and owner["id"] in store.users
+    assert not store.documents[doc_id]["deleted_at"]
+    assert call(api, "GET", "/api/guardians", OWNER)[1]["my_guardians"] == []
