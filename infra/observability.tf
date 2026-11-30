@@ -117,7 +117,9 @@ resource "aws_eks_addon" "cloudwatch_observability" {
   service_account_role_arn = aws_iam_role.cw_agent[0].arn
 
   # 노드가 있어야 파드가 뜬다. 로그 그룹은 persistent/ 에 항상 있다.
-  depends_on = [module.eks, aws_iam_role_policy.cw_agent]
+  # 애드온이 Service를 만들 때 LB 컨트롤러 웹훅(mservice.elbv2.k8s.aws)을 거친다. 컨트롤러가 뜨기 전이면
+  # "no endpoints available"로 CREATE_FAILED가 난다(11/30 재구축). helm_release.lbc(wait=true) 뒤에 설치한다.
+  depends_on = [module.eks, aws_iam_role_policy.cw_agent, helm_release.lbc]
 }
 
 # ---- RDS: 로그 내보내기 + 접속·종료 기록 ------------------------------------------------
