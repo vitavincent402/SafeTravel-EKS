@@ -190,7 +190,7 @@ def setup_people(e):
     api = e["api"]
     owner = call(api, "GET", "/api/me", OWNER)[1]
     guardian = call(api, "GET", "/api/me", GUARDIAN)[1]
-    assert call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com"})[0] == 202
+    assert call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com", "agree_rule": True})[0] == 202
     assert call(api, "POST", f"/api/guardians/invites/{owner['id']}/accept", GUARDIAN, {"agree": True})[0] == 200
     code, doc = upload(api, OWNER, "여권", "passport.png", PNG)
     assert code == 201, doc
@@ -336,9 +336,9 @@ def test_보호자는_수락해야_열람_조건에_들어감(env):
     owner = call(api, "GET", "/api/me", OWNER)[1]
     call(api, "GET", "/api/me", GUARDIAN)
     # 초대: 가입한 이메일이든 아니든 같은 응답 (가입 여부를 드러내지 않음)
-    assert call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com"}) ==         (202, {"invited": "guardian@example.com"})
-    assert call(api, "POST", "/api/guardians", OWNER, {"email": "nobody@example.com"}) ==         (202, {"invited": "nobody@example.com"})
-    assert call(api, "POST", "/api/guardians", OWNER, {"email": "owner@example.com"})[0] == 400
+    assert call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com", "agree_rule": True}) ==         (202, {"invited": "guardian@example.com"})
+    assert call(api, "POST", "/api/guardians", OWNER, {"email": "nobody@example.com", "agree_rule": True}) ==         (202, {"invited": "nobody@example.com"})
+    assert call(api, "POST", "/api/guardians", OWNER, {"email": "owner@example.com", "agree_rule": True})[0] == 400
     # 수락 전: 여행자 목록에는 대기로 보이고, 보호자 권한은 없음
     mine = call(api, "GET", "/api/guardians", OWNER)[1]["my_guardians"]
     assert [(g["email"], g["status"]) for g in mine] == [("guardian@example.com", "pending")]
@@ -360,11 +360,30 @@ def test_보호자는_수락해야_열람_조건에_들어감(env):
     assert call(api, "POST", f"/api/guardians/invites/{owner['id']}/decline", GUARDIAN)[0] == 404
 
 
+def test_초대는_규칙_동의가_있어야_하고_동의는_가입_여부와_상관없이_같게_기록(env):
+    api, store = env["api"], env["store"]
+    owner = call(api, "GET", "/api/me", OWNER)[1]
+    call(api, "GET", "/api/me", GUARDIAN)
+    # 화면을 거치지 않고 api를 직접 불러도 동의 없으면 거부, 초대도 기록도 생기지 않음
+    for body in ({"email": "guardian@example.com"}, {"email": "guardian@example.com", "agree_rule": False},
+                 {"email": "guardian@example.com", "agree_rule": "true"}):
+        assert call(api, "POST", "/api/guardians", OWNER, body) == (400, {"error": "agree_required"})
+    assert call(api, "GET", "/api/guardians", OWNER)[1]["my_guardians"] == []
+    assert not any(a["action"] == "guardian_rule_agree" for a in store.audits)
+    # 동의하면 가입한 이메일이든 아니든 동의 기록이 똑같이 한 줄씩 남음
+    call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com", "agree_rule": True})
+    call(api, "POST", "/api/guardians", OWNER, {"email": "nobody@example.com", "agree_rule": True})
+    agreed = [a for a in store.audits if a["action"] == "guardian_rule_agree"]
+    assert len(agreed) == 2
+    assert all(a["actor_id"] == owner["id"] and a["result"] == "allowed" for a in agreed)
+    assert agreed[0] == agreed[1]
+
+
 def test_보호자_요청_거절(env):
     api = env["api"]
     owner = call(api, "GET", "/api/me", OWNER)[1]
     call(api, "GET", "/api/me", GUARDIAN)
-    call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com"})
+    call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com", "agree_rule": True})
     assert call(api, "POST", f"/api/guardians/invites/{owner['id']}/decline", GUARDIAN)[0] == 200
     assert call(api, "GET", "/api/guardians", OWNER)[1]["my_guardians"] == []
     assert call(api, "GET", "/api/guardians/invites", GUARDIAN)[1] == []
@@ -392,7 +411,7 @@ def test_다시_수락해도_옛_열람_토큰은_무효(env):
     assert call(api, "DELETE", f"/api/guardians/{guardian['id']}", OWNER)[0] == 200
     assert call(api, "GET", f"/api/guardian/docs/{doc_id}", GUARDIAN, view_token=vt) ==         (403, {"error": "not_guardian"})
     # 다시 초대·수락해도 해제 전에 받은 토큰은 살아나지 않음
-    call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com"})
+    call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com", "agree_rule": True})
     call(api, "POST", f"/api/guardians/invites/{owner['id']}/accept", GUARDIAN, {"agree": True})
     assert call(api, "GET", f"/api/guardian/docs/{doc_id}", GUARDIAN, view_token=vt) ==         (403, {"error": "invalid_view_token"})
 
@@ -410,7 +429,7 @@ def test_수락_전에는_이름을_보이지_않음(env):
     api = env["api"]
     call(api, "GET", "/api/me", OWNER)
     call(api, "GET", "/api/me", GUARDIAN)
-    call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com"})
+    call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com", "agree_rule": True})
     g = call(api, "GET", "/api/guardians", OWNER)[1]["my_guardians"][0]
     assert (g["email"], g["name"], g["status"]) == ("guardian@example.com", None, "pending")
     assert "request_wait_seconds" in call(api, "GET", "/api/me", OWNER)[1]

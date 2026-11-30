@@ -25,7 +25,7 @@
   GET  /api/guardian/docs/{id}                  (X-View-Token)  파일
 [보호자 관리] (추가)
   GET  /api/guardians                       {my_guardians: [{.., status: pending|accepted}], guarding}
-  POST /api/guardians {email}               보호자 초대 → 202 {invited}. 가입 여부와 상관없이 같은 응답
+  POST /api/guardians {email, agree_rule: true}  보호자 초대 → 202 {invited}. 가입 여부와 상관없이 같은 응답. 동의 없으면 400 agree_required
   DELETE /api/guardians/{user_id}           보호자 해제 · 초대 취소 (그 보호자의 대기 요청·열람 토큰도 취소)
   DELETE /api/guardian/travelers/{user_id}  보호자가 스스로 연결 끊기 (위와 같이 정리)
   GET  /api/guardians/invites               받은 보호자 요청(수락 대기) [{id, email, name, invited_at}]
@@ -415,12 +415,18 @@ class ApiHandler(JsonHandler):
 
     def guardians_add(self):
         user = self.current_user()
-        target_email = str(self.json_body().get("email") or "").strip().lower()
+        body = self.json_body()
+        # 자동 비상 규칙(무응답이면 비상 → 보호자 열람) 동의는 화면만이 아니라 서버도 확인한다 (수락의 agree와 같은 방식)
+        if body.get("agree_rule") is not True:
+            raise HttpError(400, "agree_required")
+        target_email = str(body.get("email") or "").strip().lower()
         store = self.app.store
         if not target_email:
             raise HttpError(400, "email required")
         if target_email == user.email.lower():
             raise HttpError(400, "cannot add yourself")
+        # 동의 기록은 초대 대상이 가입했는지와 상관없이 똑같이 남긴다 (기록으로 가입 여부를 추측할 수 없게)
+        store.audit(user.id, "guardian_rule_agree", "allowed")
         # 초대만 한다. 보호자가 수락해야 열람 조건에 들어간다.
         # 가입하지 않은 이메일이어도 같은 응답을 돌려줘 가입 여부를 알 수 없게 한다.
         target = store.user_by_email(target_email)
