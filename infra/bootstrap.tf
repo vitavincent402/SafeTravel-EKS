@@ -7,12 +7,12 @@ locals {
   # Windows(PowerShell)에서 실행하는지: 경로가 "C:/..." 형태면 Windows
   is_windows = substr(abspath(path.root), 1, 1) == ":"
 
-  helm_values = yamlencode({
+  helm_base = {
     aws = {
       region         = var.region
       documentBucket = aws_s3_bucket.docs.bucket
       kmsKeyArn      = aws_kms_key.docs.arn
-      dbSecretArn    = aws_db_instance.keeper.master_user_secret[0].secret_arn
+      dbSecretArn    = aws_db_instance.keeper.master_user_secret[0].secret_arn # 마스터(설정 Job만 사용, 분리 전에는 앱도 사용)
       appSecretArn   = aws_secretsmanager_secret.app.arn
       dbHost         = aws_db_instance.keeper.address
       dbName         = aws_db_instance.keeper.db_name
@@ -38,7 +38,23 @@ locals {
       albSourceCidrs = local.public_subnets
       databaseCidrs  = local.database_subnets
     }
-  })
+  }
+
+  # DB 계정 분리(separate_db_accounts = true)일 때만 들어가는 값. false면 값이 하나도 늘지 않아 배포가 다시 돌지 않는다
+  helm_db_accounts = merge([for _ in(var.separate_db_accounts ? [1] : []) : {
+    serviceAccounts = {
+      api     = { roleArn = aws_iam_role.api.arn }
+      vault   = { roleArn = aws_iam_role.vault.arn }
+      dbsetup = { roleArn = aws_iam_role.dbsetup[0].arn }
+    }
+    dbAccounts = {
+      separate       = true
+      apiSecretArn   = local.db_secret_arn["api"]
+      vaultSecretArn = local.db_secret_arn["vault"]
+    }
+  }]...)
+
+  helm_values = yamlencode(merge(local.helm_base, local.helm_db_accounts))
 
   github_vars = {
     AWS_REGION          = var.region
