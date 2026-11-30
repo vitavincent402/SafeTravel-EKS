@@ -69,14 +69,35 @@
             var lang = uiLang();
             if (lang) { q += "&lang=" + encodeURIComponent(lang); }
             if (opts && opts.reauth) { q += "&prompt=login"; }
-            /* 가입 인증 다시 하기: 클래식 화면은 미확인 사용자를 인증 화면으로 넘겨 주지 않아서 /confirm을 직접 연다 */
-            if (screen === "confirm" && opts && opts.username) { q += "&username=" + encodeURIComponent(opts.username); }
             /* signup·forgotPassword 화면도 같은 값을 넘기므로 끝나면 같은 방식(code + PKCE)으로 돌아온다. */
-            var path = screen === "signup" ? "/signup?" : screen === "forgotPassword" ? "/forgotPassword?" : screen === "confirm" ? "/confirm?" : "/oauth2/authorize?";
+            var path = screen === "signup" ? "/signup?" : screen === "forgotPassword" ? "/forgotPassword?" : "/oauth2/authorize?";
             var to = C.domain + path + q;
             if (replace) { location.replace(to); } else { location.assign(to); }
         });
     }
+
+    /* 가입 인증 다시 하기 (11/30): 클래식 화면의 /confirm은 가입 직후 흐름에서만 열려서
+     * ("사용자 인증에 실패했습니다" 오류), Cognito 공개 API로 직접 처리한다.
+     * ResendConfirmationCode·ConfirmSignUp은 로그인 없이 앱 클라이언트 ID만으로 부르는 공개 API다(시크릿 없는 공개 클라이언트). */
+    function idp(target, body) {
+        var m = /\.auth\.([a-z0-9-]+)\.amazoncognito\.com/.exec(C.domain || "");
+        if (!enabled() || !m) { return Promise.reject(new Error("auth-disabled")); }
+        body.ClientId = C.clientId;
+        return fetch("https://cognito-idp." + m[1] + ".amazonaws.com/", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-amz-json-1.1", "X-Amz-Target": "AWSCognitoIdentityProviderService." + target },
+            body: JSON.stringify(body)
+        }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (d) {
+                if (r.ok) { return d; }
+                var e = new Error(String(d.__type || "Error").split("#").pop());
+                e.detail = d.message || "";
+                throw e;
+            });
+        });
+    }
+    function resendConfirm(email) { return idp("ResendConfirmationCode", { Username: email }); }
+    function confirmSignUp(email, code) { return idp("ConfirmSignUp", { Username: email, ConfirmationCode: code }); }
 
     /* 콜백 페이지에서 호출: code → 토큰 교환. 성공하면 처음 있던 화면 경로를 돌려준다. */
     function handleCallback() {
@@ -182,5 +203,5 @@
             "&logout_uri=" + encodeURIComponent(location.origin + (C.logoutPath || "/")));
     }
 
-    window.stAuth = { enabled: enabled, login: login, reauth: reauth, resumeReauth: resumeReauth, handleCallback: handleCallback, isLoggedIn: isLoggedIn, accessToken: accessToken, apiFetch: apiFetch, ensureToken: ensureToken, refresh: refresh, logout: logout };
+    window.stAuth = { enabled: enabled, login: login, reauth: reauth, resumeReauth: resumeReauth, handleCallback: handleCallback, resendConfirm: resendConfirm, confirmSignUp: confirmSignUp, isLoggedIn: isLoggedIn, accessToken: accessToken, apiFetch: apiFetch, ensureToken: ensureToken, refresh: refresh, logout: logout };
 })();
