@@ -13,6 +13,8 @@
   <a class="brand" href="/"><img src="/img/logo.svg" alt="">SafeTravel <b>Keeper</b></a>
   <nav id="topbar" class="topbar"></nav>
 </header>
+<!-- 부분 장애 안내: /api/healthz 본문까지 보고, vault나 api가 안 되면 나타난다 (11/26 장애 훈련에서 ALB는 200인데 서류 기능만 멈춘 일 반영) -->
+<div id="healthbar" class="healthbar" role="status" hidden></div>
 
 <!-- 보호자 열람 요청 알림: 10초마다 확인해서 요청이 있으면 나타난다 -->
 <div id="reqbar" class="reqbar" role="alert" hidden>
@@ -52,13 +54,21 @@
       </div>
     </section>
 
+    <section id="invitesCard" class="card" hidden>
+      <h2>📨 받은 보호자 요청</h2>
+      <p class="desc">수락하면 그 사람이 비상일 때 서류를 열람할 수 있어요. 수락하기 전에는 아무 권한도 없어요.</p>
+      <ul id="invList" class="gdlist"></ul>
+    </section>
+
     <section class="card">
       <h2>🤝 내 보호자 <span id="gdCount" class="count">0</span></h2>
-      <p class="desc">비상일 때 내 서류를 볼 수 있는 사람이에요. 보호자도 Keeper에 가입한 이메일이어야 해요.</p>
+      <p class="desc">비상일 때 내 서류를 볼 수 있는 사람이에요. 이메일로 초대하면 상대가 수락해야 보호자가 돼요.</p>
       <ul id="gdList" class="gdlist"><li class="empty">불러오는 중...</li></ul>
       <form id="gdForm" class="gdform">
         <label class="field">보호자 이메일<input id="gdEmail" name="email" type="email" maxlength="254" required placeholder="guardian@example.com" autocomplete="off"></label>
-        <button type="submit" class="btn primary">보호자 등록</button>
+        <!-- 자동 비상 규칙 동의: 대기 시간은 /api/me의 request_wait_seconds를 그대로 보여 준다 -->
+        <label class="agree"><input id="gdAgree" type="checkbox" required> <span id="gdRule">보호자가 열람을 요청한 뒤 정해진 시간 안에 거부하지 않으면 비상 상태로 바뀌고, 보호자가 내 서류를 볼 수 있다는 규칙에 동의해요.</span></label>
+        <button type="submit" class="btn primary">보호자 초대</button>
       </form>
     </section>
 
@@ -96,6 +106,7 @@
 <script src="/js/mock-api.js"></script>
 <script src="/js/keeper-api.js"></script>
 <script src="/js/common.js"></script>
+<script src="/js/invites.js"></script>
 <script src="/js/traveler.js"></script>
 </body>
 </html>

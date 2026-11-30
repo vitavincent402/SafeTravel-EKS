@@ -5,7 +5,8 @@
  * - 역할(여행자/보호자)은 탭마다 sessionStorage("keeper.mock.role")에 둔다.
  * - 주소와 응답 모양은 db 파트가 만든 api 기준(11/24 회신 반영): 비상 해제, 서류 삭제, 보호자 관리, 요청 상태 cancelled,
  *   403 오류 값 not_guardian · not_emergency · no_view_token · invalid_view_token · not_owner.
- * - 보호자 등록은 가입한 이메일만 된다. 체험용 가입자: guardian@keeper.test(김보호), friend@keeper.test(박친구)
+ * - 보호자는 초대 후 수락해야 된다. 체험 모드에서 guardian@keeper.test(김보호)는 보호자 탭에서 수락할 수 있고, friend@keeper.test(박친구)는 수락 대기로 남는다.
+ *   가입하지 않은 이메일이어도 같은 응답(202)을 준다(실제 서버와 같음).
  * - 기본 샘플 서류: img/sample-passport.png, img/sample-insurance.png (캐릭터 "모험이"의 가상 서류, SAMPLE 표시)
  * - 시간: 보호자 요청 대기 60초, 열람 토큰 15분(임시값). localStorage "keeper.mock.fast"=1 이면 10초 / 90초로 줄인다(시연 연습용). */
 (function () {
@@ -61,19 +62,41 @@
     function role() { try { return sessionStorage.getItem(ROLE); } catch (e) { return null; } }
     function res(status, data) { return Promise.resolve({ status: status, ok: status >= 200 && status < 300, data: data === undefined ? null : data }); }
     function err(status, msg) { return res(status, { error: msg }); }
-    function isGuardian(s) { return s.guardians.some(function (g) { return g.id === s.guardian.id; }); }
+    /* status가 없는 예전 저장값은 수락된 것으로 본다 */
+    function isGuardian(s) { return s.guardians.some(function (g) { return g.id === s.guardian.id && g.status !== "pending"; }); }
     /* SOS나 비상 해제를 누르면 대기 중인 요청은 취소된다 */
     function cancelPending(s) { if (s.request && s.request.status === "pending") { s.request.status = "cancelled"; } }
     function list(docs) { return docs.map(function (d) { return { id: d.id, title: d.title, uploaded_at: d.uploaded_at }; }); }
+
+    /* 부분 장애 체험: setVaultDown(true)면 서류 기능만 503, 상태 확인 본문에 vault 오류 (E2E 시험용) */
+    var VAULT_DOWN = "keeper.mock.vaultDown";
+    function vaultDown() { try { return sessionStorage.getItem(VAULT_DOWN) === "1"; } catch (e) { return false; } }
+    function usesVault(url) { return url.indexOf("/api/docs") === 0 || url.indexOf("/docs") > 0 || url === "/api/guardian/view-token"; }
 
     function call(method, url, body, headers) {
         var s = tick(load()), r = role(), m;
         var token = headers && headers["X-View-Token"];
         if (!r) { return err(401, "login required"); }
+        if (vaultDown() && usesVault(url)) { return err(503, "vault unavailable"); }
 
         if (method === "GET" && url === "/api/me") {
-            if (r === "user") { save(s); return res(200, { name: s.traveler.name, role: "user", emergency: s.traveler.emergency, emergency_since: s.traveler.emergency_since, emergency_reason: s.traveler.emergency_reason }); }
+            if (r === "user") { save(s); return res(200, { name: s.traveler.name, role: "user", emergency: s.traveler.emergency, emergency_since: s.traveler.emergency_since, emergency_reason: s.traveler.emergency_reason, request_wait_seconds: waitMs() / 1000 }); }
             return res(200, { name: s.guardian.name, role: "guardian" });
+        }
+
+        /* ---------- 받은 보호자 요청 (보호자 탭 = 김보호) ---------- */
+        if (r === "guardian" && url.indexOf("/api/guardians/invites") === 0) {
+            var mine = s.guardians.filter(function (g) { return g.id === s.guardian.id && g.status === "pending"; })[0];
+            if (method === "GET" && url === "/api/guardians/invites") { return res(200, mine ? [{ id: s.traveler.id, name: s.traveler.name }] : []); }
+            m = url.match(/^\/api\/guardians\/invites\/([^/]+)\/(accept|decline)$/);
+            if (method === "POST" && m && mine && decodeURIComponent(m[1]) === s.traveler.id) {
+                if (m[2] === "accept") {
+                    if (!(body && body.agree === true)) { return err(400, "agree_required"); }
+                    mine.status = "accepted"; save(s); return res(200, { accepted: s.traveler.id });
+                }
+                s.guardians = s.guardians.filter(function (g) { return g !== mine; }); save(s); return res(200, { declined: s.traveler.id });
+            }
+            return err(404, "invite_not_found");
         }
 
         /* ---------- 여행자 ---------- */
@@ -100,21 +123,28 @@
                 if (s.docs.length === before) { return err(404, "not found"); }
                 save(s); return res(204);
             }
-            if (method === "GET" && url === "/api/guardians") { return res(200, { my_guardians: s.guardians, guarding: [] }); }
+            /* 실제 서버처럼 수락 전에는 이름을 주지 않는다(이메일만) */
+            if (method === "GET" && url === "/api/guardians") {
+                return res(200, { my_guardians: s.guardians.map(function (g) { return { id: g.id, email: g.email, name: g.status === "pending" ? null : g.name, status: g.status }; }), guarding: [] });
+            }
+            if (method === "GET" && url === "/api/guardians/invites") { return res(200, []); }
             if (method === "POST" && url === "/api/guardians") {
                 var email = String((body && body.email) || "").trim().toLowerCase();
                 var acc = ACCOUNTS.filter(function (a) { return a.email === email; })[0];
                 if (!email) { return err(400, "email required"); }
-                if (!acc) { return err(404, "guardian_not_found"); }
-                if (s.guardians.some(function (g) { return g.id === acc.id; })) { return res(200, acc); }
-                s.guardians.push(acc); save(s); return res(201, acc);
+                if (acc && !s.guardians.some(function (g) { return g.id === acc.id; })) {
+                    /* 실제 서버처럼 모두 수락 대기로 시작. 김보호는 보호자 탭에서 수락할 수 있다 */
+                    s.guardians.push({ id: acc.id, name: acc.name, email: acc.email, status: "pending" });
+                    save(s);
+                }
+                return res(202, { invited: email });
             }
             m = url.match(/^\/api\/guardians\/([^/]+)$/);
             if (method === "DELETE" && m) {
                 var n = s.guardians.length;
                 s.guardians = s.guardians.filter(function (g) { return g.id !== decodeURIComponent(m[1]); });
                 if (s.guardians.length === n) { return err(404, "not found"); }
-                if (!isGuardian(s)) { s.viewToken = null; }
+                if (!isGuardian(s)) { s.viewToken = null; if (s.request && s.request.status === "pending") { s.request.status = "cancelled"; } }
                 save(s); return res(204);
             }
             if (method === "GET" && url === "/api/requests/pending") {
@@ -140,6 +170,13 @@
                 emergency_since: s.traveler.emergency_since, emergency_reason: s.traveler.emergency_reason,
                 request: s.request ? { request_id: s.request.id, status: s.request.status, wait_until: s.request.expires_at } : null
             }]);
+        }
+        if (method === "DELETE" && /^\/api\/guardian\/travelers\/[^/]+$/.test(url)) {
+            if (!isGuardian(s)) { return err(404, "not found"); }
+            s.guardians = s.guardians.filter(function (g) { return g.id !== s.guardian.id; });
+            s.viewToken = null;
+            if (s.request && s.request.status === "pending") { s.request.status = "cancelled"; }
+            save(s); return res(200, { left: s.traveler.id });
         }
         if (url !== "/api/guardian/travelers" && !isGuardian(s)) { return err(403, "not_guardian"); }
         if (method === "POST" && url === "/api/guardian/requests") {
@@ -168,6 +205,7 @@
     /* 서류 파일(그림)을 Blob으로 돌려준다. 여행자 본인 또는 유효한 열람 토큰을 가진 보호자만. */
     function blob(url, headers) {
         var s = tick(load()), r = role(), m, token = headers && headers["X-View-Token"];
+        if (vaultDown()) { return Promise.reject({ status: 503 }); }
         m = url.match(/^\/api\/(guardian\/)?docs\/(\d+)$/);
         if (!m) { return Promise.reject({ status: 404 }); }
         if (m[1]) {
@@ -197,6 +235,7 @@
     function upload(url, form) {
         if (role() !== "user") { return err(403, "forbidden"); }
         if (url !== "/api/docs") { return err(404, "not found"); }
+        if (vaultDown()) { return err(503, "vault unavailable"); }
         var file = form.get("file"), title = (form.get("title") || "").toString().trim();
         if (!file || !file.size) { return err(400, "file required"); }
         if (OK_TYPES.indexOf(file.type) < 0) { return err(415, "unsupported type"); }
@@ -218,6 +257,8 @@
         login: function (r) { try { sessionStorage.setItem(ROLE, r); } catch (e) { /* 저장 불가 */ } },
         logout: function () { try { sessionStorage.removeItem(ROLE); } catch (e) { /* 저장 불가 */ } },
         reset: function () { save(fresh()); },
+        health: function () { return res(200, { api: "ok", vault: vaultDown() ? { error: "mock vault down" } : { status: "ok" } }); },
+        setVaultDown: function (on) { try { if (on) { sessionStorage.setItem(VAULT_DOWN, "1"); } else { sessionStorage.removeItem(VAULT_DOWN); } } catch (e) { /* 저장 불가 */ } },
         role: role
     };
 })();

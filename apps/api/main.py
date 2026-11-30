@@ -22,9 +22,13 @@
   GET  /api/guardian/travelers/{user_id}/docs   (X-View-Token)  [{id, title, uploaded_at, content_type}]
   GET  /api/guardian/docs/{id}                  (X-View-Token)  파일
 [보호자 관리] (추가)
-  GET  /api/guardians                       {my_guardians, guarding}
-  POST /api/guardians {email}               보호자 등록 (상대가 한 번 이상 로그인했어야 함)
-  DELETE /api/guardians/{user_id}           보호자 해제
+  GET  /api/guardians                       {my_guardians: [{.., status: pending|accepted}], guarding}
+  POST /api/guardians {email}               보호자 초대 → 202 {invited}. 가입 여부와 상관없이 같은 응답
+  DELETE /api/guardians/{user_id}           보호자 해제 · 초대 취소 (그 보호자의 대기 요청·열람 토큰도 취소)
+  DELETE /api/guardian/travelers/{user_id}  보호자가 스스로 연결 끊기 (위와 같이 정리)
+  GET  /api/guardians/invites               받은 보호자 요청(수락 대기) [{id, email, name, invited_at}]
+  POST /api/guardians/invites/{owner_id}/accept {agree: true}   수락(열람 조건 동의 필수)
+  POST /api/guardians/invites/{owner_id}/decline                거절
 
 서류는 api가 직접 다루지 않는다. 서명한 요청으로 vault에 넘기고, 열람 조건 확인도 vault가 한다.
 """
@@ -46,6 +50,7 @@ from users import LoginRefused, profile_from_claims, user_from_row
 from web import HttpError, JsonHandler, RawResponse, log, make_server, routes
 
 UUID = r"[0-9a-fA-F-]{36}"
+MAX_FILE_BYTES = 5 * 1024 * 1024  # 서류 최대 크기 (vault와 같은 값)
 
 
 def utcnow():
@@ -105,10 +110,14 @@ class ApiHandler(JsonHandler):
         ("POST", r"/api/guardian/view-token", "g_view_token"),
         ("GET", rf"/api/guardian/travelers/(?P<user_id>{UUID})/docs", "g_docs_list"),
         ("GET", rf"/api/guardian/docs/(?P<doc_id>{UUID})", "g_docs_view"),
+        ("DELETE", rf"/api/guardian/travelers/(?P<user_id>{UUID})", "g_leave"),
         # 보호자 관리
         ("GET", r"/api/guardians", "guardians_list"),
         ("POST", r"/api/guardians", "guardians_add"),
         ("DELETE", rf"/api/guardians/(?P<guardian_id>{UUID})", "guardians_remove"),
+        ("GET", r"/api/guardians/invites", "invites_list"),
+        ("POST", rf"/api/guardians/invites/(?P<owner_id>{UUID})/accept", "invites_accept"),
+        ("POST", rf"/api/guardians/invites/(?P<owner_id>{UUID})/decline", "invites_decline"),
     )
 
     # ---------- 로그인 ----------
@@ -198,7 +207,8 @@ class ApiHandler(JsonHandler):
     def me(self):
         user = self.current_user()
         settle_requests(self.app.store, user.id, self.app.now())
-        return {**user.to_dict(), **emergency_info(self.app.store, user.id)}
+        return {**user.to_dict(), **emergency_info(self.app.store, user.id),
+                "request_wait_seconds": int(REQUEST_WAIT.total_seconds())}   # 화면에 자동 비상 규칙을 보여 주기 위함
 
     # ---------- 여행자 ----------
 
@@ -227,6 +237,9 @@ class ApiHandler(JsonHandler):
             conn_request_no=getattr(self, "conn_request_no", None))
         if not content:
             raise HttpError(400, "file required")
+        # vault 한도(5MB)와 같게 여기서 먼저 막는다. 넘기면 base64로 커져 vault 본문 한도(8MB)를 넘고 503이 났음(11-27)
+        if len(content) > MAX_FILE_BYTES:
+            raise HttpError(413, "file too large (max 5MB)")
         status, data = self.vault_json("POST", "/documents", user, body={
             "doc_type": title, "file_name": filename or "file",
             "content_base64": base64.b64encode(content).decode()})
@@ -345,22 +358,59 @@ class ApiHandler(JsonHandler):
         store = self.app.store
         if not target_email:
             raise HttpError(400, "email required")
+        if target_email == user.email.lower():
+            raise HttpError(400, "cannot add yourself")
+        # 초대만 한다. 보호자가 수락해야 열람 조건에 들어간다.
+        # 가입하지 않은 이메일이어도 같은 응답을 돌려줘 가입 여부를 알 수 없게 한다.
         target = store.user_by_email(target_email)
         if target is None:
-            store.audit(user.id, "guardian_add", "denied", "guardian_not_found")
-            raise HttpError(404, "guardian_not_found")
-        if target["id"] == user.id:
-            raise HttpError(400, "cannot add yourself")
-        created = store.add_guardian(user.id, target["id"])
-        store.audit(user.id, "guardian_add", "allowed")
-        return (201 if created else 200), target
+            store.audit(user.id, "guardian_invite", "denied", "guardian_not_found")
+        elif store.add_guardian(user.id, target["id"]):
+            store.audit(user.id, "guardian_invite", "allowed")
+        return 202, {"invited": target_email}
+
+    def invites_list(self):
+        return self.app.store.invites(self.current_user().id)
+
+    def invites_accept(self, owner_id):
+        user = self.current_user()
+        if self.json_body().get("agree") is not True:
+            raise HttpError(400, "agree_required")
+        if not self.app.store.accept_invite(owner_id.lower(), user.id):
+            raise HttpError(404, "invite_not_found")
+        self.app.store.audit(user.id, "guardian_accept", "allowed")
+        return {"accepted": owner_id}
+
+    def invites_decline(self, owner_id):
+        user = self.current_user()
+        if not self.app.store.decline_invite(owner_id.lower(), user.id):
+            raise HttpError(404, "invite_not_found")
+        self.app.store.audit(user.id, "guardian_decline", "allowed")
+        return {"declined": owner_id}
+
+    def disconnect(self, owner_id, guardian_id):
+        """보호자 관계를 끊는다. 관계 행만 지우면 그 보호자가 보낸 대기 요청이 남아 시간이 지나면
+        자동 비상이 되고, 열람 토큰도 남아 다시 수락하면 되살아난다. 셋을 함께 정리한다."""
+        store, now = self.app.store, self.app.now()
+        if not store.remove_guardian(owner_id, guardian_id):
+            return False
+        store.cancel_guardian_requests(owner_id, guardian_id, now)
+        store.revoke_guardian_tokens(owner_id, guardian_id, now)
+        return True
 
     def guardians_remove(self, guardian_id):
         user = self.current_user()
-        if not self.app.store.remove_guardian(user.id, guardian_id.lower()):
+        if not self.disconnect(user.id, guardian_id.lower()):
             raise HttpError(404, "not found")
         self.app.store.audit(user.id, "guardian_remove", "allowed")
         return {"removed": guardian_id}
+
+    def g_leave(self, user_id):
+        user = self.current_user()
+        if not self.disconnect(user_id.lower(), user.id):
+            raise HttpError(404, "not found")
+        self.app.store.audit(user.id, "guardian_leave", "allowed")
+        return {"left": user_id}
 
 
 # ---------- 실행 ----------

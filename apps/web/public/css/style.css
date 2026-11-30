@@ -170,6 +170,7 @@ button:focus-visible, input:focus-visible, a:focus-visible, label:focus-within {
 .person .avatar { width: 72px; height: 72px; border-radius: 22px; background: var(--teal-l); padding: 4px; }
 .person-head { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-bottom: .25rem; }
 .person-head b { font-size: 1.2rem; }
+.person-head .leave { margin-left: auto; }
 .person .sub { margin: 0 0 1rem; color: var(--muted); font-size: .9rem; }
 .track { list-style: none; display: flex; gap: .4rem; padding: 0; margin: 0 0 1.1rem; }
 .track li { flex: 1; text-align: center; font-size: .78rem; font-weight: 700; color: #9aa8b6; }
@@ -205,6 +206,7 @@ button:focus-visible, input:focus-visible, a:focus-visible, label:focus-within {
 .ring b { position: absolute; inset: 0; display: grid; place-items: center; font-size: .98rem; font-variant-numeric: tabular-nums; }
 
 /* ---------- 알림 ---------- */
+.healthbar { padding: .65rem 1rem; background: #fdecec; color: #8a1c13; font-weight: 600; font-size: .92rem; text-align: center; border-bottom: 1px solid #f6c9c3; }
 .toast { position: fixed; left: 50%; bottom: 1.5rem; z-index: 60; transform: translateX(-50%); padding: .8rem 1.3rem; border-radius: 14px; background: var(--navy); color: #fff; font-weight: 600; box-shadow: 0 12px 30px rgba(0, 0, 0, .25); }
 
 @media (max-width: 900px) {
@@ -241,10 +243,15 @@ button:focus-visible, input:focus-visible, a:focus-visible, label:focus-within {
 .gdlist .who2 b { font-size: .95rem; }
 .gdlist .who2 span { color: var(--muted); font-size: .82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gdform { display: flex; gap: .6rem; align-items: flex-end; flex-wrap: wrap; }
+.gdform .agree { flex-basis: 100%; display: flex; align-items: flex-start; gap: .5rem; font-size: .85rem; color: var(--muted); line-height: 1.45; }
+.gdform .agree input { margin-top: .2rem; flex: none; }
 .gdform .field { flex: 1; min-width: 200px; margin: 0; }
 .doc .acts { display: flex; gap: .4rem; margin-top: .45rem; }
 .doc .acts .btn { margin-top: 0; flex: 1; }
 .btn.ghost-red { color: var(--red); border-color: #f3c4c4; background: #fff; }
+.gdlist li.invite { flex-direction: column; align-items: stretch; gap: .55rem; }
+.gdlist li.invite .agree { display: flex; gap: .5rem; align-items: flex-start; font-size: .88rem; color: var(--muted); }
+.gdlist li.invite .invite-actions { display: flex; gap: .5rem; }
 .doc .thumb .pdf { font-size: 2rem; }
 .pdfbox { display: grid; justify-items: center; gap: .6rem; padding: 2.5rem 1rem; text-align: center; }
 .pdfbox .ico { font-size: 2.6rem; }

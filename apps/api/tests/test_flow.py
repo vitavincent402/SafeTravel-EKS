@@ -173,7 +173,8 @@ def setup_people(e):
     api = e["api"]
     owner = call(api, "GET", "/api/me", OWNER)[1]
     guardian = call(api, "GET", "/api/me", GUARDIAN)[1]
-    assert call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com"})[0] == 201
+    assert call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com"})[0] == 202
+    assert call(api, "POST", f"/api/guardians/invites/{owner['id']}/accept", GUARDIAN, {"agree": True})[0] == 200
     code, doc = upload(api, OWNER, "여권", "passport.png", PNG)
     assert code == 201, doc
     return owner, guardian, doc["id"]
@@ -313,6 +314,91 @@ def test_보호자가_아니면_거부(env):
     assert call(api, "GET", f"/api/docs/{doc_id}", STRANGER)[0] == 403
 
 
+def test_보호자는_수락해야_열람_조건에_들어감(env):
+    api = env["api"]
+    owner = call(api, "GET", "/api/me", OWNER)[1]
+    call(api, "GET", "/api/me", GUARDIAN)
+    # 초대: 가입한 이메일이든 아니든 같은 응답 (가입 여부를 드러내지 않음)
+    assert call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com"}) ==         (202, {"invited": "guardian@example.com"})
+    assert call(api, "POST", "/api/guardians", OWNER, {"email": "nobody@example.com"}) ==         (202, {"invited": "nobody@example.com"})
+    assert call(api, "POST", "/api/guardians", OWNER, {"email": "owner@example.com"})[0] == 400
+    # 수락 전: 여행자 목록에는 대기로 보이고, 보호자 권한은 없음
+    mine = call(api, "GET", "/api/guardians", OWNER)[1]["my_guardians"]
+    assert [(g["email"], g["status"]) for g in mine] == [("guardian@example.com", "pending")]
+    assert call(api, "GET", "/api/me", GUARDIAN)[1]["role"] == "user"
+    assert call(api, "GET", "/api/guardian/travelers", GUARDIAN)[1] == []
+    call(api, "POST", "/api/sos", OWNER)
+    assert call(api, "POST", "/api/guardian/view-token", GUARDIAN, {"user_id": owner["id"]}) ==         (403, {"error": "not_guardian"})
+    # 받은 요청에 보이고, 동의 없이 수락할 수 없음
+    inv = call(api, "GET", "/api/guardians/invites", GUARDIAN)[1]
+    assert [i["id"] for i in inv] == [owner["id"]]
+    assert call(api, "POST", f"/api/guardians/invites/{owner['id']}/accept", GUARDIAN, {}) ==         (400, {"error": "agree_required"})
+    assert call(api, "POST", f"/api/guardians/invites/{owner['id']}/accept", STRANGER, {"agree": True})[0] == 404
+    # 수락 후: 보호자가 되고 비상이면 열람 토큰을 받음
+    assert call(api, "POST", f"/api/guardians/invites/{owner['id']}/accept", GUARDIAN, {"agree": True})[0] == 200
+    assert call(api, "GET", "/api/me", GUARDIAN)[1]["role"] == "guardian"
+    assert call(api, "GET", "/api/guardians/invites", GUARDIAN)[1] == []
+    assert call(api, "POST", "/api/guardian/view-token", GUARDIAN, {"user_id": owner["id"]})[0] == 201
+    # 이미 수락한 관계는 다시 수락·거절할 수 없음
+    assert call(api, "POST", f"/api/guardians/invites/{owner['id']}/decline", GUARDIAN)[0] == 404
+
+
+def test_보호자_요청_거절(env):
+    api = env["api"]
+    owner = call(api, "GET", "/api/me", OWNER)[1]
+    call(api, "GET", "/api/me", GUARDIAN)
+    call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com"})
+    assert call(api, "POST", f"/api/guardians/invites/{owner['id']}/decline", GUARDIAN)[0] == 200
+    assert call(api, "GET", "/api/guardians", OWNER)[1]["my_guardians"] == []
+    assert call(api, "GET", "/api/guardians/invites", GUARDIAN)[1] == []
+
+
+def test_보호자_해제하면_요청_토큰도_끊김(env):
+    api, clock = env["api"], env["clock"]
+    owner, guardian, doc_id = setup_people(env)
+    # 보호자가 열람을 요청한 뒤 여행자가 보호자를 해제 → 대기 요청이 취소되어 시간이 지나도 자동 비상이 되지 않음
+    assert call(api, "POST", "/api/guardian/requests", GUARDIAN, {"user_id": owner["id"]})[0] == 201
+    assert call(api, "DELETE", f"/api/guardians/{guardian['id']}", OWNER)[0] == 200
+    clock.advance(minutes=5)
+    assert call(api, "GET", "/api/me", OWNER)[1]["emergency"] is False
+    assert call(api, "GET", "/api/requests/pending", OWNER)[0] == 204   # 대기 요청 없음
+    assert call(api, "GET", "/api/guardian/travelers", GUARDIAN)[1] == []
+    assert call(api, "GET", "/api/me", GUARDIAN)[1]["role"] == "user"
+
+
+def test_다시_수락해도_옛_열람_토큰은_무효(env):
+    api = env["api"]
+    owner, guardian, doc_id = setup_people(env)
+    call(api, "POST", "/api/sos", OWNER)
+    vt = call(api, "POST", "/api/guardian/view-token", GUARDIAN, {"user_id": owner["id"]})[1]["view_token"]
+    assert call(api, "GET", f"/api/guardian/docs/{doc_id}", GUARDIAN, view_token=vt)[0] == 200
+    assert call(api, "DELETE", f"/api/guardians/{guardian['id']}", OWNER)[0] == 200
+    assert call(api, "GET", f"/api/guardian/docs/{doc_id}", GUARDIAN, view_token=vt) ==         (403, {"error": "not_guardian"})
+    # 다시 초대·수락해도 해제 전에 받은 토큰은 살아나지 않음
+    call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com"})
+    call(api, "POST", f"/api/guardians/invites/{owner['id']}/accept", GUARDIAN, {"agree": True})
+    assert call(api, "GET", f"/api/guardian/docs/{doc_id}", GUARDIAN, view_token=vt) ==         (403, {"error": "invalid_view_token"})
+
+
+def test_보호자가_스스로_연결_끊기(env):
+    api = env["api"]
+    owner, guardian, _ = setup_people(env)
+    assert call(api, "DELETE", f"/api/guardian/travelers/{owner['id']}", STRANGER)[0] == 404
+    assert call(api, "DELETE", f"/api/guardian/travelers/{owner['id']}", GUARDIAN)[0] == 200
+    assert call(api, "GET", "/api/guardians", OWNER)[1]["my_guardians"] == []
+    assert call(api, "GET", "/api/me", GUARDIAN)[1]["role"] == "user"
+
+
+def test_수락_전에는_이름을_보이지_않음(env):
+    api = env["api"]
+    call(api, "GET", "/api/me", OWNER)
+    call(api, "GET", "/api/me", GUARDIAN)
+    call(api, "POST", "/api/guardians", OWNER, {"email": "guardian@example.com"})
+    g = call(api, "GET", "/api/guardians", OWNER)[1]["my_guardians"][0]
+    assert (g["email"], g["name"], g["status"]) == ("guardian@example.com", None, "pending")
+    assert "request_wait_seconds" in call(api, "GET", "/api/me", OWNER)[1]
+
+
 def test_로그인_없으면_401(env):
     api = env["api"]
     for path in ("/api/me", "/api/docs", "/api/guardian/travelers", "/api/requests/pending"):
@@ -327,6 +413,8 @@ def test_업로드_검사(env):
     assert upload(api, OWNER, "보험", "ins.jpg", JPEG)[0] == 201
     assert upload(api, OWNER, "", "a.png", PNG)[0] == 400
     assert upload(api, OWNER, "큰 파일", "big.png", PNG + b"x" * (5 * 1024 * 1024))[0] == 413
+    # 11-27: 6MB 이상은 base64로 바꾸면 vault 본문 한도(8MB)를 넘어 503(vault unavailable)이 나던 문제. api에서 먼저 413
+    assert upload(api, OWNER, "더 큰 파일", "bigger.png", PNG + b"x" * (6 * 1024 * 1024 + 512 * 1024))[0] == 413
     code, doc = upload(api, OWNER, "경로", "../../etc/passwd.png", PNG)
     assert code == 201 and store.documents[doc["id"]]["file_name"] == "passwd.png"
     assert call(api, "POST", "/api/docs", OWNER, {"title": "x"})[0] == 400  # multipart 아님
