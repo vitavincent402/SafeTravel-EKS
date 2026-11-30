@@ -7,6 +7,14 @@ locals {
   database_subnets = ["10.0.20.0/24", "10.0.21.0/24"]
 }
 
+# persistent/에서 만든 NAT 고정 EIP (먼저 persistent apply가 되어 있어야 한다)
+data "aws_eip" "nat" {
+  filter {
+    name   = "tag:Name"
+    values = ["${var.project}-nat-eip"]
+  }
+}
+
 module "vpc" {
   source  = "terraform-aws-modules/vpc/aws"
   version = "~> 5.13"
@@ -22,8 +30,11 @@ module "vpc" {
   create_database_subnet_group       = true
   create_database_subnet_route_table = true # 데이터 서브넷은 인터넷 경로 없음
 
-  enable_nat_gateway   = true
-  single_nat_gateway   = true # 비용 때문에 1개 (AZ-a)
+  enable_nat_gateway = true
+  single_nat_gateway = true # 비용 때문에 1개 (AZ-a)
+  # NAT 공인 IP는 persistent/nat_eip.tf의 고정 EIP를 쓴다 (매일 재구축해도 IP가 같아 SOC 허용 목록이 유지됨)
+  reuse_nat_ips        = true
+  external_nat_ip_ids  = [data.aws_eip.nat.id]
   enable_dns_hostnames = true
   enable_dns_support   = true
 
