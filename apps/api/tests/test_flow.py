@@ -53,9 +53,10 @@ PEOPLE = {  # Cognito에 있는 사람들 (userInfo가 돌려주는 값)
 TOKEN_TO_SUB = {}
 
 
-def access_token(sub, scope="openid email profile"):
+def access_token(sub, scope="openid email profile", auth_age=0):
     now = int(time.time())
     tok = jwt.encode({"sub": sub, "client_id": CLIENT, "token_use": "access", "scope": scope,
+                      "auth_time": now - auth_age,
                       "iss": ISSUER, "iat": now, "exp": now + 3600}, _priv, algorithm="RS256",
                      headers={"kid": "k1"})
     TOKEN_TO_SUB[tok] = sub
@@ -534,6 +535,15 @@ def test_탈퇴_Cognito_실패하면_502이고_다시_하면_끝남(env):
     assert call(api, "DELETE", "/api/me", tok) == (200, {"deleted": True})   # 같은 토큰으로 재시도
     assert store.user_by_sub("sub-owner") is None             # 재시도 때 생긴 빈 계정도 지워짐
     assert len(env["cognito"].calls) == 2
+
+
+def test_탈퇴_비밀번호_재입력이_5분_넘으면_거부(env):
+    api, store = env["api"], env["store"]
+    owner, _, doc_id = setup_people(env)
+    old = access_token("sub-owner", DELETE_SCOPE, auth_age=600)   # 10분 전에 로그인한 토큰
+    assert call(api, "DELETE", "/api/me", old) == (403, {"error": "reauth_required"})
+    assert owner["id"] in store.users and not store.documents[doc_id]["deleted_at"]
+    assert env["cognito"].calls == []
 
 
 def test_보호자가_탈퇴해도_여행자_서류는_그대로(env):

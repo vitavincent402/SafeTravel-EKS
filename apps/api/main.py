@@ -6,7 +6,8 @@
 
 [공통]
   GET  /api/me                              {id, email, name, role, emergency, emergency_since, emergency_reason}
-  DELETE /api/me                            탈퇴 {deleted: true}  (액세스 토큰 + scope aws.cognito.signin.user.admin 필요)
+  DELETE /api/me                            탈퇴 {deleted: true}  (액세스 토큰 + scope aws.cognito.signin.user.admin
+                                            + 5분 안에 비밀번호 재입력(auth_time). Cognito 계정 삭제도 api가 함)
 [여행자]
   GET  /api/docs                            [{id, title, uploaded_at, content_type}]
   POST /api/docs   (multipart: title, file) {id}
@@ -54,6 +55,9 @@ UUID = r"[0-9a-fA-F-]{36}"
 MAX_FILE_BYTES = 5 * 1024 * 1024  # 서류 최대 크기 (vault와 같은 값)
 # Cognito DeleteUser는 이 scope가 든 액세스 토큰만 받는다 (인프라와 결정: 본인 토큰으로 삭제)
 DELETE_SCOPE = "aws.cognito.signin.user.admin"
+# 탈퇴는 최근에 비밀번호를 다시 입력한 토큰만 받는다 (WEB 제안: 오래된·탈취한 토큰으로 탈퇴 방지).
+# 토큰을 새로 고쳐도 auth_time은 처음 로그인 시각 그대로라, 화면의 reauth(prompt=login)를 거쳐야 통과한다
+REAUTH_MAX_AGE_SECONDS = 300
 
 
 def utcnow():
@@ -242,6 +246,11 @@ class ApiHandler(JsonHandler):
         if self.claims.get("token_use") != "access" or DELETE_SCOPE not in scopes:
             app.store.audit(user.id, "account_delete", "denied", "scope_missing")
             raise HttpError(403, "scope_missing")
+        auth_time = self.claims.get("auth_time")
+        age = app.now().timestamp() - auth_time if isinstance(auth_time, (int, float)) else None
+        if age is None or not (-60 <= age <= REAUTH_MAX_AGE_SECONDS):  # 시계 차이 1분은 봐 줌
+            app.store.audit(user.id, "account_delete", "denied", "reauth_required")
+            raise HttpError(403, "reauth_required")
         if app.cognito is None:
             raise HttpError(503, "cognito not configured")
         # 1) 서류: vault의 삭제를 그대로 쓴다 (주인 확인, S3 삭제, 데이터 키 비움, 감사 기록)
