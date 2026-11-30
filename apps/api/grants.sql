@@ -9,7 +9,8 @@
 --              GRANT USAGE, CREATE ON SCHEMA public TO keeper_migrate;
 --              GRANT USAGE ON SCHEMA public TO keeper_api, keeper_vault, keeper_audit_ro;
 --              GRANT CONNECT ON DATABASE <DB 이름> TO 위 4개 계정;
---   2. keeper_migrate: schema.sql 실행 (테이블 소유자가 keeper_migrate가 됨)
+--   2. keeper_migrate: schema.sql 실행 (테이블·함수 소유자가 keeper_migrate가 됨)
+--      이미 있는 DB(복원)라면 테이블 7개와 함께 함수도 주인을 바꾼다: ALTER FUNCTION delete_account(uuid) OWNER TO keeper_migrate;
 --   3. keeper_migrate: 이 파일 실행
 --   4. api 환경 변수 SCHEMA_APPLY=off (api는 테이블을 만들지 않고 있는지만 확인)
 --
@@ -28,6 +29,7 @@ GRANT UPDATE (status, responded_at) ON access_requests TO keeper_api;           
 GRANT SELECT, INSERT ON view_tokens TO keeper_api;
 GRANT UPDATE (revoked_at) ON view_tokens TO keeper_api;                              -- revoke_view_tokens
 GRANT INSERT ON audit_logs TO keeper_api;                                            -- 쓰기만
+GRANT EXECUTE ON FUNCTION delete_account(uuid) TO keeper_api;                        -- 탈퇴 (테이블 권한은 늘리지 않음, schema.sql 7번)
 -- documents: api는 사용하지 않음
 
 -- ---------- keeper_vault ----------
@@ -50,3 +52,5 @@ GRANT SELECT ON audit_logs TO keeper_audit_ro;
 -- BEGIN; SET LOCAL ROLE keeper_api;   SELECT 1 FROM documents LIMIT 1;  ROLLBACK;
 -- BEGIN; SET LOCAL ROLE keeper_vault; SELECT 1 FROM users LIMIT 1;      ROLLBACK;
 -- BEGIN; SET LOCAL ROLE keeper_vault; DELETE FROM audit_logs WHERE false; ROLLBACK;
+-- BEGIN; SET LOCAL ROLE keeper_vault; SELECT delete_account(gen_random_uuid()); ROLLBACK;
+-- (허용 확인) BEGIN; SET LOCAL ROLE keeper_api; SELECT delete_account(gen_random_uuid()); ROLLBACK;  → not_found
