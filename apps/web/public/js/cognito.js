@@ -32,6 +32,28 @@
      * opts: true 이거나 { replace: true } 이면 현재 화면을 방문 기록에서 빼고 이동한다(login.html 처럼 이동만 하는 화면용).
      *       그래야 Cognito 화면에서 "뒤로 가기"를 눌렀을 때 이동 화면으로 다시 튕기지 않고 그 앞 화면(첫 화면)으로 돌아간다.
      * opts.reauth = true 면 prompt=login 을 붙여 이미 로그인돼 있어도 비밀번호를 다시 입력하게 한다(탈퇴 전 본인 확인). */
+    /* 본인 확인(reauth): 클래식 로그인 화면(managed_login_version 1)은 prompt=login을 무시해서(11/30 실서버 확인)
+     * 이미 로그인된 세션이면 비밀번호를 묻지 않고 바로 돌아온다. 그래서 Cognito 세션을 먼저 로그아웃하고,
+     * 로그아웃 뒤 돌아온 첫 화면에서 resumeReauth()가 로그인을 다시 시작한다 → 비밀번호를 반드시 다시 입력.
+     * (prompt=login도 그대로 붙여 둔다: 새 관리형 로그인(버전 2)으로 바꾸면 그것만으로도 동작) */
+    var REAUTH = "keeper.reauth.back";
+    function reauth(backPath) {
+        if (!enabled()) { return Promise.reject(new Error("auth-disabled")); }
+        ss(REAUTH, typeof backPath === "string" && backPath.charAt(0) === "/" && backPath.indexOf("//") !== 0 ? backPath : "/");
+        ss(TOK, null);
+        location.assign(C.domain + "/logout?client_id=" + encodeURIComponent(C.clientId) +
+            "&logout_uri=" + encodeURIComponent(location.origin + (C.logoutPath || "/")));
+        return Promise.resolve();
+    }
+    /* 로그아웃 뒤 돌아온 화면에서 호출: 본인 확인 중이었다면 로그인을 다시 시작하고 true */
+    function resumeReauth() {
+        var back = ss(REAUTH);
+        if (!back || !enabled()) { return false; }
+        ss(REAUTH, null);
+        login(back, null, { reauth: true, replace: true });
+        return true;
+    }
+
     function login(backPath, screen, opts) {
         var replace = opts === true || !!(opts && opts.replace);
         if (!enabled()) { return Promise.reject(new Error("auth-disabled")); }
@@ -158,5 +180,5 @@
             "&logout_uri=" + encodeURIComponent(location.origin + (C.logoutPath || "/")));
     }
 
-    window.stAuth = { enabled: enabled, login: login, handleCallback: handleCallback, isLoggedIn: isLoggedIn, accessToken: accessToken, apiFetch: apiFetch, ensureToken: ensureToken, refresh: refresh, logout: logout };
+    window.stAuth = { enabled: enabled, login: login, reauth: reauth, resumeReauth: resumeReauth, handleCallback: handleCallback, isLoggedIn: isLoggedIn, accessToken: accessToken, apiFetch: apiFetch, ensureToken: ensureToken, refresh: refresh, logout: logout };
 })();

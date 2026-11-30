@@ -40,7 +40,7 @@
             if (!cb.checked) { kp.toast("먼저 안내를 읽고 체크해 주세요."); return; }
             flag("1");
             if (api.isMock()) { confirmStep(box); return; }   /* 체험 모드는 로그인이 없어 바로 최종 확인 */
-            window.stAuth.login(location.pathname + "?withdraw=1", null, { reauth: true }).catch(function () {
+            window.stAuth.reauth(location.pathname + "?withdraw=1").catch(function () {
                 flag(null); kp.toast("본인 확인 화면을 열지 못했어요. 다시 시도해 주세요.");
             });
         });
