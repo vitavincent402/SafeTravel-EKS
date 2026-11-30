@@ -318,6 +318,7 @@
 
     /* ---------- 시작 ---------- */
     kp.requireRole("user").then(function (me) {
+        window.keeperWithdraw.init();
         showRule(me);
         kp.topbar(me.name, "여행자");
         renderState(me);

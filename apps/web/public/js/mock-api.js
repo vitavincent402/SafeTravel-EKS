@@ -79,6 +79,8 @@
         if (!r) { return err(401, "login required"); }
         if (vaultDown() && usesVault(url)) { return err(503, "vault unavailable"); }
 
+        /* 탈퇴: 체험 데이터를 처음 상태로 되돌린다 (실제 api는 서류 → DB → Cognito 순서로 지움) */
+        if (method === "DELETE" && url === "/api/me") { save(fresh()); return res(200, { deleted: true }); }
         if (method === "GET" && url === "/api/me") {
             if (r === "user") { save(s); return res(200, { name: s.traveler.name, role: "user", emergency: s.traveler.emergency, emergency_since: s.traveler.emergency_since, emergency_reason: s.traveler.emergency_reason, request_wait_seconds: waitMs() / 1000 }); }
             return res(200, { name: s.guardian.name, role: "guardian" });
