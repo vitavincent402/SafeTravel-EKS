@@ -130,7 +130,8 @@ def client_ip(forwarded_for, peer):
 def soc_activity(action):
     """성공한 회원 행동을 SOC가 읽는 한 줄로 남긴다 (SOC 요청 11-30).
     stdout → CloudWatch(/aws/containerinsights/keeper-eks/application) → SOC 읽기 역할.
-    username은 Cognito sub(UUID). 서류 제목·파일 이름·이메일·토큰은 넣지 않는다.
+    username은 Cognito sub(UUID). login_id는 DB 회원 정보의 email 전체(SOC 화면 검색용, 11-30 SOC·팀 동의,
+    CloudWatch 7일 보관을 알고 진행). 서류 제목·파일 이름·초대 대상 이메일·토큰은 넣지 않는다.
     기록이 실패해도 서비스 응답은 그대로 나간다. 실패한 요청(HttpError)은 기록하지 않는다."""
     def wrap(func):
         @functools.wraps(func)
@@ -142,6 +143,9 @@ def soc_activity(action):
                     "username": self.claims["sub"],
                     "ip": client_ip(self.headers.get("X-Forwarded-For"), self.client_address[0]),
                 }}
+                login_id = getattr(self, "soc_login_id", None)
+                if login_id:  # 선택 필드: 값이 없으면 넣지 않는다
+                    line["soc_activity"]["login_id"] = login_id
                 print(json.dumps(line, ensure_ascii=False), file=sys.stdout, flush=True)
             except Exception:  # noqa: BLE001  기록 실패로 응답을 막지 않는다
                 pass
@@ -223,7 +227,9 @@ class ApiHandler(JsonHandler):
         except EmailConflict as e:
             log("email_conflict", sub=claims.get("sub"))
             raise HttpError(409, "email already used by another account") from e
-        return user_from_row(row)
+        user = user_from_row(row)
+        self.soc_login_id = user.email  # SOC 행동 로그용. 탈퇴는 지우기 전에 여기서 잡아 둔다
+        return user
 
     def _auth_failed(self, reason):
         log("auth_failed", path=self.path_only, reason=reason, client=self.client_address[0])

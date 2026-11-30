@@ -578,7 +578,7 @@ def soc_lines(captured):
     return [json.loads(l)["soc_activity"] for l in captured.splitlines() if l.startswith('{"soc_activity"')]
 
 
-def test_SOC_행동_로그는_성공한_행동만_sub와_실제_접속_IP로_남김(env, capsys):
+def test_SOC_행동_로그는_성공한_행동만_sub·실제_접속_IP·로그인_이메일로_남김(env, capsys):
     api = env["api"]
     xff = {"X-Forwarded-For": "6.6.6.6, 203.0.113.9"}          # 앞 값은 접속자가 꾸민 값, 마지막은 ALB가 붙인 값
     capsys.readouterr()
@@ -597,18 +597,18 @@ def test_SOC_행동_로그는_성공한_행동만_sub와_실제_접속_IP로_남
     assert call(api, "DELETE", "/api/me", access_token("sub-owner", DELETE_SCOPE),
                 headers={"X-Forwarded-For": "garbage"})[0] == 200
     out = capsys.readouterr().out
-    acts = [(a["action"], a["username"], a["ip"]) for a in soc_lines(out)]
+    acts = [(a["action"], a["username"], a["ip"], a.get("login_id")) for a in soc_lines(out)]
     assert acts == [
-        ("keeper_home_view", "sub-owner", "203.0.113.9"),
-        ("keeper_doc_upload", "sub-owner", "127.0.0.1"),
-        ("keeper_doc_delete", "sub-owner", "127.0.0.1"),
-        ("keeper_sos", "sub-owner", "203.0.113.9"),
-        ("keeper_home_view", "sub-guardian", "127.0.0.1"),
-        ("keeper_guardian_invite", "sub-owner", "203.0.113.9"),
-        ("keeper_withdraw", "sub-owner", "-"),
+        ("keeper_home_view", "sub-owner", "203.0.113.9", "owner@example.com"),
+        ("keeper_doc_upload", "sub-owner", "127.0.0.1", "owner@example.com"),
+        ("keeper_doc_delete", "sub-owner", "127.0.0.1", "owner@example.com"),
+        ("keeper_sos", "sub-owner", "203.0.113.9", "owner@example.com"),
+        ("keeper_home_view", "sub-guardian", "127.0.0.1", "guardian@example.com"),
+        ("keeper_guardian_invite", "sub-owner", "203.0.113.9", "owner@example.com"),
+        ("keeper_withdraw", "sub-owner", "-", "owner@example.com"),   # 탈퇴는 지우기 전 이메일
     ]
-    # 한 줄에는 action·username·ip만. 제목·파일 이름·이메일은 없음
-    assert all(set(a) == {"action", "username", "ip"} for a in soc_lines(out))
+    # 한 줄에는 action·username·ip·login_id만. 제목·파일 이름·꾸민 IP는 없음
+    assert all(set(a) == {"action", "username", "ip", "login_id"} for a in soc_lines(out))
     soc_text = "\n".join(l for l in out.splitlines() if l.startswith('{"soc_activity"'))
-    for secret in ("여권 제목", "passport.jpg", "@example.com", "6.6.6.6"):
+    for secret in ("여권 제목", "passport.jpg", "6.6.6.6"):
         assert secret not in soc_text
