@@ -1,8 +1,12 @@
 """SOC 승인 -> SQS(FIFO) -> Cognito 계정 잠금/해제. 이 함수는 VPC 밖에서 실행된다(Cognito는 공개 API).
 
 메시지: {"action":"lock"|"unlock","cognito_sub":"<uuid>","username":"표시용","request_id":"...","reason":"..."}
-직접 호출(WAS 담당): {"action":"request","cognito_sub":"<uuid>","username":"표시용","reason":"...","ip":"선택"}
-  -> 잠그지 않고 soc_lock_request 한 줄만 로그에 남긴다(SOC가 읽어 승인 대기에 올림).
+직접 호출(WAS 담당): {"action":"request","cognito_sub":"<uuid>","username":"<이메일>","reason":"...","source_ip":"<요청 IP>"}
+  -> 잠그지 않고 soc_lock_request 한 줄만 로그에 남긴다(SOC가 읽어 승인 대기에 올림). 예전 이름 "ip"도 받는다.
+
+로그 형식(SOC 수집기와 맞춘 것): 한 줄에 {"<이벤트 이름>": {...}}
+  {"soc_lock_request": {"request_id","cognito_sub","username","reason","source_ip","node"}}
+  {"soc_lock_result":  {"request_id","result"(locked|unlocked|not_found|refused_admin),"action","cognito_sub"}}
 """
 import json
 import os
@@ -23,7 +27,7 @@ def cognito():
 
 
 def log(event, **fields):
-    print(json.dumps({"event": event, **fields}, ensure_ascii=False, separators=(",", ":")))
+    print(json.dumps({event: fields}, ensure_ascii=False, separators=(",", ":")))
 
 
 def clean(value, limit):
@@ -40,15 +44,16 @@ def parse(body):
         raise ValueError("invalid action or cognito_sub")
     return {
         "action": action, "cognito_sub": sub,
-        "username": clean(data.get("username"), 100), "reason": clean(data.get("reason"), 300),
+        "username": clean(data.get("username"), 254), "reason": clean(data.get("reason"), 300),
         "request_id": clean(data.get("request_id"), 128) or str(uuid.uuid4()),
-        "ip": clean(data.get("ip"), 45),
+        "source_ip": clean(data.get("source_ip") or data.get("ip"), 45),
     }
 
 
 def apply(msg):
     client, pool, sub = cognito(), os.environ["USER_POOL_ID"], msg["cognito_sub"]
-    base = {"request_id": msg["request_id"], "cognito_sub": sub, "username": msg["username"], "action": msg["action"]}
+    # 결과 줄에는 이메일을 다시 남기지 않는다(SOC는 request_id로 요청 줄과 잇는다)
+    base = {"request_id": msg["request_id"], "action": msg["action"], "cognito_sub": sub}
     try:
         client.admin_get_user(UserPoolId=pool, Username=sub)
     except client.exceptions.UserNotFoundException:
@@ -77,7 +82,7 @@ def lambda_handler(event, _context):
         if msg["action"] != "request":
             return {"ok": False, "error": "use SQS for lock/unlock"}
         log("soc_lock_request", request_id=msg["request_id"], cognito_sub=msg["cognito_sub"],
-            username=msg["username"], reason=msg["reason"], ip=msg["ip"], node="was")
+            username=msg["username"], reason=msg["reason"], source_ip=msg["source_ip"], node="was")
         return {"ok": True, "request_id": msg["request_id"]}
     failures = []
     for record in event["Records"]:
