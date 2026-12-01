@@ -26,7 +26,37 @@ variable "cognito_rate_action" {
   }
 }
 
+# 12/1: 비용(Web ACL 월 약 5달러 + 규칙 1달러) 때문에 기본값을 끔(인프라 결정). 끄면 Web ACL·연결·로그 설정과
+# aws-waf-logs-cognito 로그 그룹까지 지워지고, Cognito 로그인에는 IP당 요청 수 제한이 없어진다(계정 잠금·Cognito 자체 제한은 그대로).
+variable "enable_cognito_waf" {
+  description = "Cognito 로그인 WAF(keeper-cognito-waf)와 그 로그를 만들지"
+  type        = bool
+  default     = false
+}
+
+moved {
+  from = aws_wafv2_web_acl.cognito
+  to   = aws_wafv2_web_acl.cognito[0]
+}
+moved {
+  from = aws_wafv2_web_acl_association.cognito
+  to   = aws_wafv2_web_acl_association.cognito[0]
+}
+moved {
+  from = aws_cloudwatch_log_group.waf_cognito
+  to   = aws_cloudwatch_log_group.waf_cognito[0]
+}
+moved {
+  from = aws_cloudwatch_log_resource_policy.waf_cognito
+  to   = aws_cloudwatch_log_resource_policy.waf_cognito[0]
+}
+moved {
+  from = aws_wafv2_web_acl_logging_configuration.cognito
+  to   = aws_wafv2_web_acl_logging_configuration.cognito[0]
+}
+
 resource "aws_wafv2_web_acl" "cognito" {
+  count = var.enable_cognito_waf ? 1 : 0
   name  = "${var.name}-cognito-waf"
   scope = "REGIONAL"
 
@@ -103,22 +133,26 @@ resource "aws_wafv2_web_acl" "cognito" {
 }
 
 resource "aws_wafv2_web_acl_association" "cognito" {
+  count        = var.enable_cognito_waf ? 1 : 0
   resource_arn = aws_cognito_user_pool.users.arn
-  web_acl_arn  = aws_wafv2_web_acl.cognito.arn
+  web_acl_arn  = aws_wafv2_web_acl.cognito[0].arn
 }
 
 # 로그 그룹 이름은 반드시 aws-waf-logs- 로 시작해야 한다. SOC 읽기 역할(soc_reader.tf)이 이 이름으로 권한을 갖는다.
 resource "aws_cloudwatch_log_group" "waf_cognito" {
+  count             = var.enable_cognito_waf ? 1 : 0
   name              = "aws-waf-logs-cognito"
   retention_in_days = 7
 }
 
 data "aws_iam_policy_document" "waf_cognito_logs" {
+  count = var.enable_cognito_waf ? 1 : 0
+
   statement {
     sid       = "AllowWafLogDelivery"
     effect    = "Allow"
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-    resources = ["${aws_cloudwatch_log_group.waf_cognito.arn}:*"]
+    resources = ["${aws_cloudwatch_log_group.waf_cognito[0].arn}:*"]
 
     principals {
       type        = "Service"
@@ -140,13 +174,15 @@ data "aws_iam_policy_document" "waf_cognito_logs" {
 }
 
 resource "aws_cloudwatch_log_resource_policy" "waf_cognito" {
+  count           = var.enable_cognito_waf ? 1 : 0
   policy_name     = "${var.name}-waf-cognito-logs"
-  policy_document = data.aws_iam_policy_document.waf_cognito_logs.json
+  policy_document = data.aws_iam_policy_document.waf_cognito_logs[0].json
 }
 
 resource "aws_wafv2_web_acl_logging_configuration" "cognito" {
-  resource_arn            = aws_wafv2_web_acl.cognito.arn
-  log_destination_configs = [aws_cloudwatch_log_group.waf_cognito.arn]
+  count                   = var.enable_cognito_waf ? 1 : 0
+  resource_arn            = aws_wafv2_web_acl.cognito[0].arn
+  log_destination_configs = [aws_cloudwatch_log_group.waf_cognito[0].arn]
 
   # 인증 정보가 로그에 그대로 남지 않게 가린다
   redacted_fields {
@@ -168,6 +204,6 @@ resource "aws_wafv2_web_acl_logging_configuration" "cognito" {
 }
 
 output "cognito_waf_web_acl_arn" {
-  description = "Cognito 로그인용 WAF Web ACL"
-  value       = aws_wafv2_web_acl.cognito.arn
+  description = "Cognito 로그인용 WAF Web ACL (끄면 null)"
+  value       = one(aws_wafv2_web_acl.cognito[*].arn)
 }

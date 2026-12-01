@@ -7,8 +7,16 @@ locals {
   database_subnets = ["10.0.20.0/24", "10.0.21.0/24"]
 }
 
-# persistent/에서 만든 NAT 고정 EIP (먼저 persistent apply가 되어 있어야 한다)
+# persistent/에서 만든 NAT 고정 EIP를 쓸지. 12/1부터 persistent의 fixed_nat_eip 기본값이 false라 여기도 false.
+# false면 VPC 모듈이 매 구축마다 EIP를 새로 만든다(나가는 IP가 날마다 바뀜). true로 하려면 persistent에서 먼저 켜고 apply
+variable "use_fixed_nat_eip" {
+  description = "persistent/의 고정 NAT EIP(keeper-nat-eip)를 NAT에 붙일지"
+  type        = bool
+  default     = false
+}
+
 data "aws_eip" "nat" {
+  count = var.use_fixed_nat_eip ? 1 : 0
   filter {
     name   = "tag:Name"
     values = ["${var.project}-nat-eip"]
@@ -32,9 +40,9 @@ module "vpc" {
 
   enable_nat_gateway = true
   single_nat_gateway = true # 비용 때문에 1개 (AZ-a)
-  # NAT 공인 IP는 persistent/nat_eip.tf의 고정 EIP를 쓴다 (매일 재구축해도 IP가 같아 SOC 허용 목록이 유지됨)
-  reuse_nat_ips        = true
-  external_nat_ip_ids  = [data.aws_eip.nat.id]
+  # use_fixed_nat_eip=true면 persistent/nat_eip.tf의 고정 EIP를 쓴다 (매일 재구축해도 IP가 같음)
+  reuse_nat_ips        = var.use_fixed_nat_eip
+  external_nat_ip_ids  = var.use_fixed_nat_eip ? [data.aws_eip.nat[0].id] : []
   enable_dns_hostnames = true
   enable_dns_support   = true
 
