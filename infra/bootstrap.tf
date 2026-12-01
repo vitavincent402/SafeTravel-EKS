@@ -346,10 +346,14 @@ resource "terraform_data" "app_cleanup" {
 
   # 이 리소스가 LB Controller·네임스페이스보다 먼저 삭제되도록 의존 관계를 둠
   # WAF 연결과 인증서는 ALB가 지워져야 삭제됨 → 이 정리 단계가 WAF·인증서 삭제보다 먼저 끝나야 함
+  # module.vpc 전체: LB Controller는 프라이빗 서브넷에서 NAT를 거쳐 AWS API를 부른다. 이 정리가 끝나기 전에
+  # NAT·경로가 지워지면 컨트롤러가 ALB를 못 지워 5분 대기 후 강제 정리로 넘어감(11/30 destroy에서 약 10분 지연).
+  # vpc_id만 참조하면 VPC 자체에만 의존이 걸려서 NAT·경로가 먼저 지워질 수 있으므로 모듈 전체에 건다.
   depends_on = [
     helm_release.lbc,
     kubernetes_namespace.keeper,
     aws_wafv2_web_acl.keeper,
     aws_acm_certificate_validation.this,
+    module.vpc,
   ]
 }
