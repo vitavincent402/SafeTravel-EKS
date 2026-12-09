@@ -51,7 +51,7 @@ cd team3-safetravel
 ls
 ```
 
-**정상이면** 프롬프트가 `team3-safetravel $` 로 바뀌고 `cleanup.sh  db-reset.sh  db-setup.sh  eks-setup.sh  GUIDE.md  img  SCENARIO.md  stack.yaml` 이 보인다.
+**정상이면** 프롬프트가 `team3-safetravel $` 로 바뀌고 `cleanup.sh  create-stack.sh  db-reset.sh  db-setup.sh  eks-setup.sh  GUIDE.md  img  SCENARIO.md  stack.yaml` 이 보인다.
 
 ![파일 내려받기](img/00-download.jpg)
 
@@ -79,6 +79,12 @@ aws cloudformation create-stack --stack-name hannctl-team3 \
 >
 > ```bash
 >   --parameters ParameterKey=EksApiAllowedCidrs,ParameterValue='"실행자IP/32,컨테이너담당IP/32"' \
+> ```
+
+> 🔒 **[3조 추가] 도메인·HTTPS 까지 연결하려면** (도메인과 인증서가 있는 프로젝트 계정) 위 명령 **대신** 아래를 실행한다. 인증서와 호스팅 영역 ID 를 계정에서 조회해 넣으므로 따로 입력할 값이 없다. EKS 허용 IP 를 지정하려면 앞에 `EKS_CIDRS="IP1/32,IP2/32"` 를 붙인다.
+>
+> ```bash
+> bash create-stack.sh
 > ```
 
 **정상이면** `"StackId": "arn:aws:cloudformation:ap-northeast-2:…:stack/hannctl-team3/…"` 가 출력된다. 이것은 "만들기 시작했다"는 뜻이고, 실제 생성은 AWS 안에서 계속 진행된다.
