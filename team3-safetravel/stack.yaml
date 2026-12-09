@@ -683,6 +683,9 @@ Resources:
             def pw_hash(pw, salt):
                 return hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 600000)
 
+            def soc_log(kind, ip, **kw):          # SOC 용 한 줄 로그. 비밀번호·검색어·체크리스트 내용은 적지 않는다
+                print(json.dumps({kind: dict(ip=ip, **kw)}, ensure_ascii=False), flush=True)
+
             def token_hash(token):
                 return hashlib.sha256(token.encode()).hexdigest()
 
@@ -736,6 +739,10 @@ Resources:
                                  "WHERE s.token_hash = %s AND s.expires_at > NOW()", (token_hash(t),))
                     return rows[0] if rows else None
 
+                def client_ip(self):
+                    # ALB 가 실제 접속자 IP 를 X-Forwarded-For 맨 끝에 붙인다. 앞쪽 값은 위조할 수 있어 마지막 값을 쓴다
+                    return (self.headers.get("X-Forwarded-For", "").split(",")[-1].strip() or self.client_address[0])
+
                 def cookie(self, value, age):
                     c = "sid=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax" % (value, age)
                     if self.headers.get("X-Forwarded-Proto") == "https":
@@ -772,11 +779,13 @@ Resources:
                         q = urllib.parse.parse_qs(u.query).get("q", [""])[0].strip()[:50]
                         like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
                         try:
-                            if not self.user():          # 검색은 로그인한 사용자만
+                            me = self.user()
+                            if not me:                   # 검색은 로그인한 사용자만
                                 return self.send(401, "<p>로그인이 필요합니다.</p>" + LOGIN)
                             rows = query("SELECT country, level, guide FROM travel_alerts WHERE country LIKE %s ORDER BY country LIMIT 20", (like,)) if q else ()
                         except Exception:
                             return self.send(503, "<p>지금은 검색할 수 없습니다.</p>")
+                        soc_log("soc_activity", self.client_ip(), action="travel_search", username="u%d" % me[0])
                         found = "".join("<li><b>%s</b>: %d단계 · %s</li>" % (html.escape(c), lv, html.escape(g)) for c, lv, g in rows)
                         return self.send(200, "<p>검색어: %s</p><p>검색 결과 %d건</p><ul>%s</ul><p>응답한 서버: %s</p><p><a href=/>← 메인으로</a></p>"
                                          % (html.escape(q), len(rows), found, INSTANCE))
@@ -822,19 +831,23 @@ Resources:
                         salt = os.urandom(16)
                         try:
                             query("INSERT INTO users (name, username, salt, pw_hash) VALUES (%s, %s, %s, %s)", (name, user, salt, pw_hash(pw, salt)))
+                            soc_log("soc_signup", self.client_ip(), username=user[:30], success=True)
                             return self.send(200, "<p>가입했습니다. 로그인하세요.</p>" + LOGIN)
                         except pymysql.err.IntegrityError:
                             msg = "사용 중인 아이디입니다."
+                    soc_log("soc_signup", self.client_ip(), username=user[:30], success=False)
                     self.send(400, SIGNUP.format(msg=msg))
 
                 def login(self, user, pw):
                     rows = query("SELECT id, salt, pw_hash FROM users WHERE username = %s", (user[:30],))
                     uid, salt, saved = rows[0] if rows else (None, b"0" * 16, b"")
                     if not hmac.compare_digest(pw_hash(pw[:100], salt), saved) or uid is None:
+                        soc_log("soc_login", self.client_ip(), username=user[:30], success=False)
                         return self.send(401, "<p>로그인 실패: 아이디 또는 비밀번호가 올바르지 않습니다</p>" + LOGIN)
                     token = os.urandom(32).hex()
                     query("DELETE FROM sessions WHERE user_id = %s AND expires_at <= NOW()", (uid,))
                     query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (%s, %s, NOW() + INTERVAL 1 HOUR)", (token_hash(token), uid))
+                    soc_log("soc_login", self.client_ip(), username=user[:30], success=True)
                     self.redirect("/", self.cookie(token, 3600))
 
                 def save(self, items):
@@ -845,6 +858,7 @@ Resources:
                     ids = [r[0] for r in query("SELECT id FROM checklist")]
                     query("INSERT INTO user_checklist (user_id, item_id, checked) VALUES (%s, %s, %s) "
                           "ON DUPLICATE KEY UPDATE checked = VALUES(checked)", many=[(me[0], i, int(i in picked)) for i in ids])
+                    soc_log("soc_activity", self.client_ip(), action="checklist_saved", username="u%d" % me[0])
                     self.redirect("/")
 
                 def log_message(self, *a):
@@ -857,7 +871,10 @@ Resources:
             Description=SafeTravel web
             After=network-online.target
             [Service]
+            ExecStartPre=/bin/mkdir -p /var/log/safetravel
             ExecStart=/usr/bin/python3 /opt/safetravel/app.py
+            StandardOutput=append:/var/log/safetravel/app.log
+            StandardError=append:/var/log/safetravel/app.log
             Restart=always
             [Install]
             WantedBy=multi-user.target
