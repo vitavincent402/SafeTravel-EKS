@@ -4,6 +4,8 @@
 
 이 문서의 명령을 **위에서부터 순서대로 AWS CloudShell 에 붙여 넣으면** 시나리오 전체를 재현할 수 있다. 무엇을, 왜 하는지는 [SCENARIO.md](SCENARIO.md) 에 있다. 아래 화면은 모두 이 가이드를 그대로 실행하며 찍은 실제 화면이다.
 
+> **[3조 수정]** 아래 화면은 서버·데이터 보강(회원가입·로그인·앱 전용 DB 계정) 전에 찍은 것이라 메인 화면·검색 결과는 지금과 다를 수 있다.
+
 ## 진행 지도
 
 | 단계 | 하는 일 | 담당 | 걸리는 시간 |
@@ -49,7 +51,7 @@ cd team3-safetravel
 ls
 ```
 
-**정상이면** 프롬프트가 `team3-safetravel $` 로 바뀌고 `cleanup.sh  eks-setup.sh  GUIDE.md  img  SCENARIO.md  stack.yaml` 이 보인다.
+**정상이면** 프롬프트가 `team3-safetravel $` 로 바뀌고 `cleanup.sh  db-reset.sh  db-setup.sh  eks-setup.sh  GUIDE.md  img  SCENARIO.md  stack.yaml` 이 보인다.
 
 ![파일 내려받기](img/00-download.jpg)
 
@@ -99,6 +101,20 @@ aws cloudformation wait stack-create-complete --stack-name hannctl-team3 && echo
 
 ![스택 출력](img/01-cfn-outputs.jpg)
 
+### [3조 추가] DB 준비 (필수, 스택을 만들 때마다 한 번)
+
+**담당** ② 서버·데이터
+
+```bash
+bash db-setup.sh
+```
+
+테이블, 초기 데이터, 앱 전용 DB 계정(`safetravel_app`)을 만든다. 실행하는 사용자는 두 DB 비밀(`hannctl-team3-db`, `hannctl-team3-db-app`) 읽기와 SSM 포트 전달 권한이 필요하다.
+
+**정상이면** 마지막에 `완료.` 가 출력된다. 이 단계 전에는 메인 화면에 `DB 연결: 실패` 가 보인다.
+
+부하 시험 뒤 회원·로그인·체크 기록을 비우려면 `bash db-reset.sh` 를 실행한다(직접 가입한 계정도 지워진다).
+
 ---
 
 ## 2단계 · EKS 내부 구성
@@ -142,7 +158,7 @@ source ~/team3.env && echo $ALB
 
 `echo $ALB` 로 나온 주소를 **내 PC 의 브라우저 주소창**에 붙여 넣는다.
 
-**메인 화면** — 출국 전 사용자가 보는 화면. 체크리스트는 RDS 에서 읽어 온 것이다(`DB 연결: 정상`). 새로고침할 때마다 **응답한 서버**의 인스턴스 ID 가 바뀐다(ALB 가 두 서버에 번갈아 보냄).
+**메인 화면** — 출국 전 사용자가 보는 화면. **[3조 수정]** `DB 연결: 정상` 이 보여야 한다. 체크리스트와 여행지 안전 정보 검색은 회원가입 후 로그인하면 나타난다. 새로고침할 때마다 **응답한 서버**의 인스턴스 ID 가 바뀐다(ALB 가 두 서버에 번갈아 보냄).
 
 ![메인 화면](img/03-main.jpg)
 
@@ -168,6 +184,8 @@ for i in 1 2 3 4; do curl -s $ALB/emergency/pod; done
 **담당** ③ 컨테이너(Pod 확장), ② 서버·데이터(서버 확장)
 
 지진 소식에 여행자와 가족이 몰리는 상황을 **부하 발생기**로 재현한다. 부하 발생기 Pod 3개가 긴급 정보 화면과 메인 화면에 쉬지 않고 요청을 보낸다.
+
+> **[3조 수정]** 서버·데이터 보강에서 메인 화면의 부하용 계산을 뺐다. 이 단계의 부하 발생기만으로 EC2 웹 서버가 늘어나는지는 **아직 AWS 에서 확인하지 않았다.** 리허설에서 먼저 확인한다.
 
 ```bash
 kubectl -n safetravel scale deploy loadgen --replicas=3
@@ -243,7 +261,7 @@ curl -s -o /dev/null -w "XSS → %{http_code}\n" "$ALB/search?q=%3Cscript%3Ealer
 for i in $(seq 1 60); do curl -s -o /dev/null -w "%{http_code}\n" -X POST "$ALB/login" -d "user=admin&pw=guess$i"; sleep 1; done | sort | uniq -c
 ```
 
-**정상이면** SQL Injection, XSS 모두 `200` — 공격 요청이 웹 서버까지 도달했다. 로그인은 `60 401` — 웹 서버가 60번 모두 "로그인 실패"를 응답했다. WAF 는 아무것도 막지 않았다.
+**[3조 수정] 정상이면** SQL Injection, XSS 모두 `401` — 공격 요청이 웹 서버까지 도달했고, 검색은 로그인해야 하므로 앱이 거부했다. 로그인은 `60 401` — 웹 서버가 60번 모두 "로그인 실패"를 응답했다. WAF 는 아무것도 막지 않았다.
 
 ![Count 모드 공격 결과](img/05-attack-count.jpg)
 
@@ -269,9 +287,12 @@ waflog
 
 SOC 의 탐지 결과를 근거로 WAF 를 **Block 모드**로 바꾼다. 같은 템플릿에서 `WafMode` 값만 바꿔 스택을 업데이트한다(약 1분).
 
+**[3조 수정]** 나머지 파라미터는 `UsePreviousValue=true` 로 넘긴다. 빼면 켜 둔 보강 설정과 EKS 허용 IP 가 기본값으로 돌아간다.
+
 ```bash
 aws cloudformation update-stack --stack-name hannctl-team3 --use-previous-template \
-  --capabilities CAPABILITY_NAMED_IAM --parameters ParameterKey=WafMode,ParameterValue=Block
+  --capabilities CAPABILITY_NAMED_IAM --parameters ParameterKey=WafMode,ParameterValue=Block \
+  $(for k in EksApiAllowedCidrs CertificateArn DomainName EnableDbTls EnableDbEncryption EnableEbsEncryption EnableMultiAz; do echo "ParameterKey=$k,UsePreviousValue=true"; done)
 aws cloudformation wait stack-update-complete --stack-name hannctl-team3 && echo "WAF 차단 모드 적용 완료"
 ```
 
@@ -300,7 +321,7 @@ curl -s -o /dev/null -w "긴급 정보 → %{http_code}\n" $ALB/emergency/
 **정상이면**
 
 - SQL Injection, XSS → `403` (WAF 가 막아 웹 서버에 도달하지 않음)
-- 정상 검색, 메인 화면, 긴급 정보 → `200` (정상 사용자는 영향 없음)
+- **[3조 수정]** 정상 검색 → `401` (WAF 는 통과, 로그인하지 않아 앱이 거부), 메인 화면·긴급 정보 → `200` (정상 사용자는 영향 없음)
 - 로그인 시도 → 앞쪽 20~40번은 `401`, 그 뒤로는 `403`. WAF 가 "1분에 20번 초과"를 확인한 순간부터 그 IP 의 로그인 요청을 막는다.
 
 ![Block 모드 공격 결과](img/06-attack-block.jpg)
@@ -394,6 +415,8 @@ aws rds describe-db-instances --db-instance-identifier hannctl-team3-db \
 aws ec2 describe-security-groups --filters Name=group-name,Values=hannctl-team3-db-sg,hannctl-team3-web-sg \
   --query 'SecurityGroups[].{"이름":GroupName,"ID":GroupId,"허용포트":IpPermissions[0].FromPort,"허용출발지":IpPermissions[0].UserIdGroupPairs[0].GroupId}' --output table
 aws secretsmanager describe-secret --secret-id hannctl-team3-db --query '{"이름":Name,"설명":Description}' --output table
+# [3조 추가] 웹 서버가 쓰는 앱 전용 계정 비밀
+aws secretsmanager describe-secret --secret-id hannctl-team3-db-app --query '{"이름":Name}' --output table
 ```
 
 **정상이면**
@@ -424,6 +447,44 @@ bash cleanup.sh
 ![삭제 완료](img/09-cleanup-done.jpg)
 
 > 삭제 중에 CloudShell 연결이 끊겨도 스택 삭제는 AWS 안에서 계속된다. CloudShell 을 다시 열고 `cd ~/team3-safetravel && bash cleanup.sh` 를 한 번 더 실행하면 남은 확인까지 마친다.
+
+---
+
+## 보강 항목 켜기 (선택)
+
+**[3조 추가]** 담당 ② 서버·데이터. 기본값은 모두 꺼짐이다.
+
+| 파라미터 | 켜면 | 적용 방법 |
+|---|---|---|
+| `EnableDbTls` | DB 접속 암호화 강제 | 스택 업데이트 → `bash db-setup.sh` → 웹 서버 교체 |
+| `EnableDbEncryption` | RDS 저장 암호화 | **스택을 새로 만들 때만** 선택 |
+| `EnableEbsEncryption` | 웹 서버 디스크 암호화 | 스택 업데이트 → 웹 서버 교체 |
+| `EnableMultiAz` | 대기 DB 자동 전환 | 스택 업데이트 |
+
+스택을 만들 때 켜려면 1단계 명령에 `--parameters ParameterKey=EnableMultiAz,ParameterValue=true` 처럼 더한다. EKS 허용 IP 도 지정한다면 `--parameters` 하나에 이어서 적는다.
+
+만든 뒤에 바꾸려면 아래 함수를 쓴다(나머지 값은 유지한다).
+
+```bash
+setp() {   # 사용법: setp EnableDbTls=true
+  local P="" k
+  for k in WafMode EksApiAllowedCidrs CertificateArn DomainName EnableDbTls EnableDbEncryption EnableEbsEncryption EnableMultiAz; do
+    if [ "$k" = "${1%%=*}" ]; then P="$P ParameterKey=$k,ParameterValue=${1#*=}"
+    else P="$P ParameterKey=$k,UsePreviousValue=true"; fi
+  done
+  aws cloudformation update-stack --stack-name hannctl-team3 --use-previous-template \
+    --capabilities CAPABILITY_NAMED_IAM --parameters $P &&
+  aws cloudformation wait stack-update-complete --stack-name hannctl-team3 && echo "적용 완료: $1"
+}
+```
+
+웹 서버 교체:
+
+```bash
+aws autoscaling start-instance-refresh --auto-scaling-group-name hannctl-team3-web-asg
+```
+
+HTTPS 는 `CertificateArn`(필요하면 `DomainName`)을 넣을 때 켜진다. 도메인 연결은 아직 하지 않았다.
 
 ---
 
