@@ -894,14 +894,14 @@ Resources:
                 if not hmac.compare_digest(pw_hash(pw[:100], salt), saved) or uid is None or locked:
                   # 없는 아이디는 해시 앞 8자리만 남긴다
                   shown = user[:30] if uid is not None else "unknown-" + hashlib.sha256(user[:30].encode()).hexdigest()[:8]
-                  soc_log("soc_login", self.client_ip(), username=shown, success=False)
+                  soc_log("soc_login", self.client_ip(), username=shown, success=False, **({} if uid is None else {"user_id": uid}))
                   if uid is not None and not locked:
                     note_fail(uid, shown)
                   return self.send(401, "<p>로그인 실패: 아이디 또는 비밀번호가 올바르지 않습니다</p>" + LOGIN)
                 token = os.urandom(32).hex()
                 query("DELETE FROM sessions WHERE user_id = %s AND expires_at <= NOW()", (uid,))
                 query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (%s, %s, NOW() + INTERVAL 1 HOUR)", (token_hash(token), uid))
-                soc_log("soc_login", self.client_ip(), username=user[:30], success=True)
+                soc_log("soc_login", self.client_ip(), username=user[:30], user_id=uid, success=True)
                 self.redirect("/", self.cookie(token, 3600))
 
               def save(self, items):
