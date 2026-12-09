@@ -934,7 +934,7 @@ Resources:
       Subnets: [!Ref AppA, !Ref AppB]
       AmiType: AL2023_x86_64_STANDARD
       InstanceTypes: [t3.medium]
-      LaunchTemplate:   # 위 NodeLaunchTemplate 으로 노드를 만든다
+      LaunchTemplate:   # [3조 추가] 위 NodeLaunchTemplate 으로 노드를 만든다
         Id: !Ref NodeLaunchTemplate
         Version: !GetAtt NodeLaunchTemplate.LatestVersionNumber
       ScalingConfig: { MinSize: 2, DesiredSize: 2, MaxSize: 3 }
