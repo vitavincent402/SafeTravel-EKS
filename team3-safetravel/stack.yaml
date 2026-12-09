@@ -12,6 +12,12 @@ Parameters:
     AllowedValues: [Count, Block]
     Default: Count
     Description: Count = detect only (allow), Block = block detected requests
+  EksApiAllowedCidrs:
+    Type: CommaDelimitedList
+    Default: 0.0.0.0/0
+    Description: >-
+      EKS API(kubectl) 공개 엔드포인트에 접속을 허용할 IP 대역.
+      예) 54.180.25.232/32,3.35.10.20/32  (각자 CloudShell 에서 curl -s https://checkip.amazonaws.com 으로 확인)
 
 Conditions:
   WafBlock: !Equals [!Ref WafMode, Block]
@@ -110,6 +116,41 @@ Resources:
       SubnetId: !Ref PublicA
       AllocationId: !GetAtt NatEip.AllocationId
       Tags: [{ Key: Name, Value: hannctl-team3-nat }]
+
+  # VPC Flow Logs: 보안 그룹·NACL 이 거부(REJECT)한 접속 시도만 기록 → 망분리 동작 증거
+  FlowLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: /hannctl/team3/vpc-flow-logs
+      RetentionInDays: 7
+  FlowLogRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: hannctl-team3-flowlog-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: vpc-flow-logs.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: write-flow-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogGroups, logs:DescribeLogStreams]
+                Resource: [!GetAtt FlowLogGroup.Arn, !Sub '${FlowLogGroup.Arn}:*']
+  VpcFlowLog:
+    Type: AWS::EC2::FlowLog
+    Properties:
+      ResourceId: !Ref Vpc
+      ResourceType: VPC
+      TrafficType: REJECT
+      LogDestinationType: cloud-watch-logs
+      LogGroupName: !Ref FlowLogGroup
+      DeliverLogsPermissionArn: !GetAtt FlowLogRole.Arn
+      MaxAggregationInterval: 60
+      Tags: [{ Key: Name, Value: hannctl-team3-flowlog }]
 
   AppRt:
     Type: AWS::EC2::RouteTable
@@ -286,18 +327,28 @@ Resources:
       DefaultAction: { Allow: {} }
       VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: hannctl-team3-waf }
       Rules:
-        - Name: AWS-CommonRules            # 일반 웹 공격(XSS, 악성 경로 등)
+        - Name: IOC-BlockList              # SOC 가 찾은 공격 IP(IOC). 처음엔 비어 있고, 확인된 IP 만 넣는다 → 항상 차단
+          Priority: 0
+          Action: { Block: {} }
+          Statement: { IPSetReferenceStatement: { Arn: !GetAtt IocIpSet.Arn } }
+          VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: ioc-block }
+        - Name: AWS-IpReputation           # AWS 가 모은 악성 IP 목록. 다른 규칙처럼 WafMode 를 따른다
           Priority: 1
+          OverrideAction: !If [WafBlock, { None: {} }, { Count: {} }]
+          Statement: { ManagedRuleGroupStatement: { VendorName: AWS, Name: AWSManagedRulesAmazonIpReputationList } }
+          VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: ip-reputation }
+        - Name: AWS-CommonRules            # 일반 웹 공격(XSS, 악성 경로 등)
+          Priority: 2
           OverrideAction: !If [WafBlock, { None: {} }, { Count: {} }]
           Statement: { ManagedRuleGroupStatement: { VendorName: AWS, Name: AWSManagedRulesCommonRuleSet } }
           VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: common }
         - Name: AWS-SQLiRules              # SQL Injection
-          Priority: 2
+          Priority: 3
           OverrideAction: !If [WafBlock, { None: {} }, { Count: {} }]
           Statement: { ManagedRuleGroupStatement: { VendorName: AWS, Name: AWSManagedRulesSQLiRuleSet } }
           VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: sqli }
         - Name: Login-RateLimit            # 로그인 무차별 대입: 같은 IP 가 1분에 20회 넘게 /login 요청
-          Priority: 3
+          Priority: 4
           Action: !If [WafBlock, { Block: {} }, { Count: {} }]
           Statement:
             RateBasedStatement:
@@ -311,6 +362,34 @@ Resources:
                   SearchString: /login
                   TextTransformations: [{ Priority: 0, Type: NONE }]
           VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: login-rate }
+        - Name: All-RateLimit              # 봇 대량 요청 관찰: 같은 IP 가 1분에 300회 넘게 요청. 재난 접속을 막지 않도록 항상 Count
+          Priority: 5
+          Action: { Count: {} }
+          Statement:
+            RateBasedStatement:
+              Limit: 300
+              EvaluationWindowSec: 60
+              AggregateKeyType: IP
+              ScopeDownStatement:          # 4단계 부하 발생기(NAT 게이트웨이 IP 로 나감)는 세지 않는다
+                NotStatement:
+                  Statement: { IPSetReferenceStatement: { Arn: !GetAtt NatIpSet.Arn } }
+          VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: all-rate }
+  # SOC 가 확인한 공격 IP 를 넣는 목록 (aws wafv2 update-ip-set 으로 추가)
+  IocIpSet:
+    Type: AWS::WAFv2::IPSet
+    Properties:
+      Name: hannctl-team3-ioc-block
+      Scope: REGIONAL
+      IPAddressVersion: IPV4
+      Addresses: []
+  # 우리 NAT 게이트웨이 IP (부하 발생기 트래픽을 봇 관찰 규칙에서 제외)
+  NatIpSet:
+    Type: AWS::WAFv2::IPSet
+    Properties:
+      Name: hannctl-team3-nat-ip
+      Scope: REGIONAL
+      IPAddressVersion: IPV4
+      Addresses: [!Sub '${NatEip}/32']
   WebAclAssoc:
     Type: AWS::WAFv2::WebACLAssociation
     Properties: { ResourceArn: !Ref Alb, WebACLArn: !GetAtt WebAcl.Arn }
@@ -521,6 +600,7 @@ Resources:
         SubnetIds: [!Ref AppA, !Ref AppB]
         EndpointPublicAccess: true
         EndpointPrivateAccess: true
+        PublicAccessCidrs: !Ref EksApiAllowedCidrs   # 기본 0.0.0.0/0, 스택 만들 때 각자 CloudShell IP 로 좁힌다
   NodeRole:
     Type: AWS::IAM::Role
     Properties:
@@ -571,3 +651,9 @@ Outputs:
     Value: !Ref WafLogGroup
   DbSecretName:
     Value: hannctl-team3-db
+  IocIpSetName:
+    Value: hannctl-team3-ioc-block
+  IocIpSetId:
+    Value: !GetAtt IocIpSet.Id
+  FlowLogGroup:
+    Value: !Ref FlowLogGroup
