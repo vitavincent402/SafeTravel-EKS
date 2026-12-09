@@ -59,11 +59,13 @@ fi
 
 # ----------------------------------------------------------------------------
 step 3/5 "DB 비밀값 즉시 삭제 (기본 7일 보관 기간 없이)"
-if aws secretsmanager describe-secret --secret-id hannctl-team3-db >/dev/null 2>&1; then
-  aws secretsmanager delete-secret --secret-id hannctl-team3-db --force-delete-without-recovery >/dev/null && echo "  hannctl-team3-db 삭제"
-else
-  echo "  남은 비밀값 없음"
-fi
+for S in hannctl-team3-db hannctl-team3-db-app; do
+  if aws secretsmanager describe-secret --secret-id "$S" >/dev/null 2>&1; then
+    aws secretsmanager delete-secret --secret-id "$S" --force-delete-without-recovery >/dev/null && echo "  $S 삭제"
+  else
+    echo "  남은 비밀값 없음: $S"
+  fi
+done
 
 # ----------------------------------------------------------------------------
 step 4/5 "kubectl 연결 정보 정리"
@@ -85,7 +87,7 @@ chk "VPC"                 "$(aws ec2 describe-vpcs --filters "Name=tag:Name,Valu
 chk "WAF"                 "$(aws wafv2 list-web-acls --scope REGIONAL --query "length(WebACLs[?Name=='hannctl-team3-waf'])" --output text)"
 chk "WAF 로그 그룹"       "$(aws logs describe-log-groups --log-group-name-prefix aws-waf-logs-hannctl-team3 --query 'length(logGroups)' --output text)"
 chk "IAM 역할"            "$(aws iam list-roles --query "length(Roles[?starts_with(RoleName,'hannctl-team3')])" --output text)"
-chk "Secrets Manager"     "$(aws secretsmanager list-secrets --include-planned-deletion --query "length(SecretList[?Name=='hannctl-team3-db'])" --output text)"
+chk "Secrets Manager"     "$(aws secretsmanager list-secrets --include-planned-deletion --query "length(SecretList[?starts_with(Name,'hannctl-team3-db')])" --output text)"
 echo
 if [ "$left" = 0 ]; then
   echo "모든 리소스가 삭제되었습니다. 더 이상 요금이 나가지 않습니다."

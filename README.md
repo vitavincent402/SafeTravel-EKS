@@ -12,9 +12,12 @@
 
 | 파일 | 원본 | 3조 변경 |
 |---|---|---|
-| `stack.yaml` | 멘토 저장소 | WAF 규칙 3개(`IOC-BlockList`, `AWS-IpReputation`, `All-RateLimit`), VPC Flow Logs, EKS API 허용 IP 파라미터 추가 — 파일 안 `[3조 추가]` 표시 |
-| `GUIDE.md` | 멘토 저장소 | 내려받기 주소 변경, 6-1단계(IOC 차단), EKS 허용 IP 안내 추가 — 본문 `[3조 추가]`/`[3조 수정]` 표시 |
-| `SCENARIO.md`, `eks-setup.sh`, `cleanup.sh`, `img/` | 멘토 저장소 | 변경 없음 |
+| `stack.yaml` | 멘토 저장소 | WAF 규칙 3개(`IOC-BlockList`, `AWS-IpReputation`, `All-RateLimit`), VPC Flow Logs, EKS API 허용 IP 파라미터 추가 — 파일 안 `[3조 추가]` 표시. 서버·데이터: DB 설정·앱 전용 계정·암호화/Multi-AZ 파라미터·HTTPS 옵션·회원가입/로그인 |
+| `GUIDE.md` | 멘토 저장소 | 내려받기 주소 변경, 6-1단계(IOC 차단), EKS 허용 IP 안내 추가 — 본문 `[3조 추가]`/`[3조 수정]` 표시. DB 준비 단계, 업데이트 명령, 보강 파라미터 안내 추가 |
+| `SCENARIO.md` | 멘토 저장소 | 서버·데이터 동작 설명 반영 |
+| `cleanup.sh` | 멘토 저장소 | 앱 전용 DB 비밀 삭제 추가 |
+| `db-setup.sh`, `db-reset.sh` | 3조 작성 | 새 파일 |
+| `eks-setup.sh`, `img/` | 멘토 저장소 | 변경 없음 |
 
 원본과의 차이는 이 저장소의 커밋 기록에서 볼 수 있습니다. 첫 커밋은 원본 그대로이고, 두 번째 커밋이 3조 변경분입니다.
 

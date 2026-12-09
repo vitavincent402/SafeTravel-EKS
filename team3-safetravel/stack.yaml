@@ -6,6 +6,7 @@ Description: >-
 # 원본: 멘토 저장소 kimjhtlzk/hannctl_mentoring 의 team3-safetravel/stack.yaml (커밋 ae0f0c0)
 #       https://github.com/kimjhtlzk/hannctl_mentoring/tree/main/team3-safetravel
 # 3조가 추가한 부분에는 [3조 추가] 표시를 붙였다.
+# 서버·데이터 담당 변경(DB 설정·앱 계정·EBS·HTTPS 옵션·웹 앱)은 PR 의 변경 내용에서 확인한다.
 
 # 이 파일 하나로 AWS 인프라 전체를 만든다.
 # EKS 내부(Deployment, Service, HPA)는 eks-setup.sh 가 만든다.
@@ -22,9 +23,43 @@ Parameters:
     Description: >-
       EKS API(kubectl) 공개 엔드포인트에 접속을 허용할 IP 대역.
       예) 54.180.25.232/32,3.35.10.20/32  (각자 CloudShell 에서 curl -s https://checkip.amazonaws.com 으로 확인)
+  CertificateArn:
+    Type: String
+    Default: ''
+    Description: ACM certificate ARN (ap-northeast-2). Empty = HTTP only
+  DomainName:
+    Type: String
+    Default: ''
+    Description: Service domain. With CertificateArn, HTTP requests for this host are redirected to HTTPS
+  EnableDbTls:
+    Type: String
+    AllowedValues: ['false', 'true']
+    Default: 'false'
+    Description: true = DB accepts and the app uses only TLS connections
+  EnableDbEncryption:
+    Type: String
+    AllowedValues: ['false', 'true']
+    Default: 'false'
+    Description: true = RDS storage encryption. Choose at stack creation (cannot be changed by update)
+  EnableEbsEncryption:
+    Type: String
+    AllowedValues: ['false', 'true']
+    Default: 'false'
+    Description: true = web server disk encryption (applies to new servers)
+  EnableMultiAz:
+    Type: String
+    AllowedValues: ['false', 'true']
+    Default: 'false'
+    Description: true = RDS Multi-AZ
 
 Conditions:
+  DbTls: !Equals [!Ref EnableDbTls, 'true']
+  DbEncrypted: !Equals [!Ref EnableDbEncryption, 'true']
+  EbsEncrypted: !Equals [!Ref EnableEbsEncryption, 'true']
+  MultiAzOn: !Equals [!Ref EnableMultiAz, 'true']
   WafBlock: !Equals [!Ref WafMode, Block]
+  HasCert: !Not [!Equals [!Ref CertificateArn, '']]
+  RedirectHttp: !And [!Condition HasCert, !Not [!Equals [!Ref DomainName, '']]]
 
 Resources:
   # ------------------------------------------------------------------ 네트워크
@@ -193,6 +228,10 @@ Resources:
       SecurityGroupIngress:
         - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
       Tags: [{ Key: Name, Value: hannctl-team3-alb-sg }]
+  AlbHttpsIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasCert
+    Properties: { GroupId: !Ref AlbSg, IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
   WebSg:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -233,6 +272,25 @@ Resources:
         GenerateStringKey: password
         PasswordLength: 20
         ExcludePunctuation: true
+  # 앱 전용 DB 계정의 비밀번호. DB 안의 계정은 db-setup.sh 가 만든다
+  DbAppSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: hannctl-team3-db-app
+      Description: SafeTravel app DB user (least privilege)
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"safetravel_app"}'
+        GenerateStringKey: password
+        PasswordLength: 24
+        ExcludePunctuation: true
+  # EnableDbTls 를 켜면 암호화하지 않은 DB 접속을 거부한다
+  DbParams:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Description: SafeTravel MariaDB 11.4
+      Family: mariadb11.4
+      Parameters:
+        require_secure_transport: !If [DbTls, '1', '0']
   DbSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
     Properties:
@@ -246,6 +304,9 @@ Resources:
     Properties:
       DBInstanceIdentifier: hannctl-team3-db
       Engine: mariadb
+      EngineVersion: '11.4'
+      DBParameterGroupName: !Ref DbParams
+      StorageEncrypted: !If [DbEncrypted, true, false]
       DBInstanceClass: db.t3.micro
       AllocatedStorage: '20'
       StorageType: gp3
@@ -255,11 +316,11 @@ Resources:
       DBSubnetGroupName: !Ref DbSubnetGroup
       VPCSecurityGroups: [!Ref DbSg]
       PubliclyAccessible: false
-      MultiAZ: false
+      MultiAZ: !If [MultiAzOn, true, false]   # 다른 가용 영역에 대기 DB 를 두고 장애 시 자동 전환
       BackupRetentionPeriod: 1
       DeleteAutomatedBackups: true
       DeletionProtection: false
-  # 비밀에 DB 주소(host)도 함께 넣는다 → 서버는 비밀 하나만 읽으면 된다
+  # 관리자 비밀에 DB 주소(host)도 함께 넣는다
   DbSecretAttach:
     Type: AWS::SecretsManager::SecretTargetAttachment
     Properties:
@@ -321,6 +382,39 @@ Resources:
       Priority: 10
       Conditions: [{ Field: path-pattern, Values: [/emergency, /emergency/*] }]
       Actions: [{ Type: forward, TargetGroupArn: !Ref EmergencyTg }]
+
+  # 인증서를 지정했을 때만 HTTPS(443)를 연다
+  HttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Condition: HasCert
+    Properties:
+      LoadBalancerArn: !Ref Alb
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates: [{ CertificateArn: !Ref CertificateArn }]
+      DefaultActions: [{ Type: forward, TargetGroupArn: !Ref WebTg }]
+  HttpsEmergencyRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasCert
+    Properties:
+      ListenerArn: !Ref HttpsListener
+      Priority: 10
+      Conditions: [{ Field: path-pattern, Values: [/emergency, /emergency/*] }]
+      Actions: [{ Type: forward, TargetGroupArn: !Ref EmergencyTg }]
+
+  # 도메인으로 온 HTTP 요청은 HTTPS 로 돌려보낸다. ALB 주소로 직접 온 요청(점검 스크립트·부하 발생기)은 그대로 HTTP
+  HttpRedirectRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: RedirectHttp
+    DependsOn: HttpsListener
+    Properties:
+      ListenerArn: !Ref Listener
+      Priority: 5
+      Conditions: [{ Field: host-header, Values: [!Ref DomainName] }]
+      Actions:
+        - Type: redirect
+          RedirectConfig: { Protocol: HTTPS, Port: '443', StatusCode: HTTP_301 }
 
   # ------------------------------------------------------------------ WAF
   WebAcl:
@@ -424,10 +518,10 @@ Resources:
       ManagedPolicyArns:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore   # SSH 없이 Session Manager 로 접속
       Policies:
-        - PolicyName: read-db-secret
+        - PolicyName: read-app-db-secret
           PolicyDocument:
             Version: '2012-10-17'
-            Statement: [{ Effect: Allow, Action: secretsmanager:GetSecretValue, Resource: !Ref DbSecret }]
+            Statement: [{ Effect: Allow, Action: secretsmanager:GetSecretValue, Resource: !Ref DbAppSecret }]
   WebProfile:
     Type: AWS::IAM::InstanceProfile
     Properties:
@@ -443,6 +537,9 @@ Resources:
         IamInstanceProfile: { Arn: !GetAtt WebProfile.Arn }
         SecurityGroupIds: [!Ref WebSg]
         MetadataOptions: { HttpTokens: required }
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: { Encrypted: !If [EbsEncrypted, true, false], VolumeType: gp3 }
         TagSpecifications:
           - ResourceType: instance
             Tags:
@@ -457,12 +554,15 @@ Resources:
         UserData:
           Fn::Base64: !Sub |
             #!/bin/bash
-            # SafeTravel 웹 서버: 메인 화면, 체크리스트(DB), 검색, 로그인
-            dnf install -y python3 mariadb105 >/dev/null
+            # SafeTravel 웹 서버: 메인 화면, 회원가입, 로그인, 체크리스트 저장, 여행지 안전 정보 검색
+            dnf install -y python3 python3-pip >/dev/null
+            pip3 install PyMySQL==1.1.2 >/dev/null
             mkdir -p /opt/safetravel
             cat > /opt/safetravel/app.py <<'APP'
-            import hashlib, html, json, subprocess, threading, time, urllib.parse, urllib.request
+            import hashlib, hmac, html, json, os, re, ssl, subprocess, threading, time, urllib.parse, urllib.request
+            from http.cookies import SimpleCookie
             from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+            import pymysql
 
             def imds(path):
                 tok = urllib.request.urlopen(urllib.request.Request("http://169.254.169.254/latest/api/token", method="PUT",
@@ -471,77 +571,222 @@ Resources:
                       headers={"X-aws-ec2-metadata-token": tok}), timeout=2).read().decode()
 
             INSTANCE, AZ = imds("instance-id"), imds("placement/availability-zone")
-            CNF = "/opt/safetravel/db.cnf"
 
-            def load_secret():
-                s = json.loads(subprocess.check_output(["aws", "secretsmanager", "get-secret-value", "--region", "${AWS::Region}",
-                     "--secret-id", "${DbSecret}", "--query", "SecretString", "--output", "text"]))
-                with open(CNF, "w") as f:
-                    f.write("[client]\nhost=%s\nuser=%s\npassword=%s\ndatabase=safetravel\ndefault-character-set=utf8mb4\nssl\n" % (s["host"], s["username"], s["password"]))
+            # EnableDbTls 가 켜져 있으면 DB 에 암호화(TLS)로 접속한다
+            TLS = ssl.create_default_context()
+            TLS.check_hostname = False
+            TLS.verify_mode = ssl.CERT_NONE
+            DB_TLS = TLS if "${EnableDbTls}" == "true" else None
 
-            def sql(q):
-                return subprocess.check_output(["mariadb", "--defaults-extra-file=" + CNF, "-N", "-B", "-e", q], timeout=5).decode()
+            # 앱 전용 DB 계정의 비밀. 파일로 저장하지 않고 메모리에만 둔다
+            secret = {}
+            lock = threading.Lock()
+            def app_secret():
+                with lock:
+                    if not secret:
+                        secret.update(json.loads(subprocess.check_output(["aws", "secretsmanager", "get-secret-value", "--region", "${AWS::Region}",
+                                      "--secret-id", "${DbAppSecret}", "--query", "SecretString", "--output", "text"], timeout=10)))
+                    return dict(secret)
 
-            def init_db():
-                for _ in range(60):
-                    try:
-                        load_secret()
-                        sql("CREATE TABLE IF NOT EXISTS checklist (id INT PRIMARY KEY, item VARCHAR(200)) DEFAULT CHARSET=utf8mb4;"
-                            "INSERT IGNORE INTO checklist VALUES (1,'여권 사본과 사진 2장 챙기기'),(2,'여행자 보험 가입'),"
-                            "(3,'목적지 여행경보 단계 확인'),(4,'현지 대사관 연락처 저장'),(5,'가족에게 일정 공유');")
-                        return
-                    except Exception as e:
-                        print("DB 대기 중:", e, flush=True); time.sleep(10)
+            def query(q, args=(), many=None):
+                s = app_secret()
+                try:
+                    con = pymysql.connect(host="${Db.Endpoint.Address}", user=s["username"], password=s["password"], database="safetravel",
+                                          charset="utf8mb4", ssl=DB_TLS, autocommit=True, connect_timeout=3, read_timeout=5, write_timeout=5)
+                except pymysql.err.OperationalError:
+                    with lock:
+                        secret.clear()          # 다음 접속 때 비밀을 다시 읽는다
+                    raise
+                with con, con.cursor() as cur:
+                    if many is not None:
+                        cur.executemany(q, many)
+                    else:
+                        cur.execute(q, args)    # 입력값은 항상 매개변수로 넘긴다 (SQL Injection 방지)
+                    return cur.fetchall()
 
             cache = {"t": 0, "rows": [], "ok": False}
             def checklist():
                 if time.time() - cache["t"] > 5:
                     try:
-                        cache["rows"] = [l.split("\t", 1)[1] for l in sql("SELECT id, item FROM checklist ORDER BY id").splitlines()]
+                        cache["rows"] = query("SELECT id, item FROM checklist ORDER BY id")
                         cache["ok"] = True
-                    except Exception:
+                    except Exception as e:
+                        print("DB 오류:", e, flush=True)
                         cache["ok"] = False
                     cache["t"] = time.time()
                 return cache["rows"], cache["ok"]
+
+            # ---- 비밀번호와 로그인 상태 (웹 서버가 여러 대라 로그인 상태도 DB 에 둔다)
+            def pw_hash(pw, salt):
+                return hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 600000)
+
+            def token_hash(token):
+                return hashlib.sha256(token.encode()).hexdigest()
 
             PAGE = """<!doctype html><html lang=ko><meta charset=utf-8><title>SafeTravel</title>
             <style>body{{font-family:sans-serif;max-width:720px;margin:30px auto;padding:0 16px}} .box{{background:#f2f5fa;border-radius:8px;padding:12px 16px;margin:12px 0}}
             .em{{background:#c62828;color:#fff;padding:10px 14px;border-radius:8px;display:inline-block;text-decoration:none}}</style>
             <h1>✈️ SafeTravel</h1><p>해외 여행자를 위한 안전 정보 서비스</p>
             <a class=em href="/emergency/">🚨 긴급 정보 보기 (재난·대피·긴급 전화)</a>
-            <div class=box><b>응답한 서버</b>: {inst} ({az}) · <b>DB 연결</b>: {db}</div>
-            <h3>여행 전 체크리스트 (DB 에서 읽음)</h3><ul>{items}</ul>
-            <h3>여행지 검색</h3><form action=/search><input name=q placeholder="국가 이름"> <button>검색</button></form>
-            <h3>로그인</h3><form method=post action=/login><input name=user placeholder=아이디> <input name=pw type=password placeholder=비밀번호> <button>로그인</button></form>
-            </html>"""
+            {body}</html>"""
+
+            LOGIN = """<h3>로그인</h3><form method=post action=/login><input name=user placeholder=아이디 required> <input name=pw type=password placeholder=비밀번호 required> <button>로그인</button></form>
+            <p><a href=/signup>회원가입</a></p>"""
+
+            SIGNUP = """<h3>회원가입</h3><p>{msg}</p><form method=post action=/signup>
+            <p><input name=name placeholder=이름 maxlength=50 required></p>
+            <p><input name=user placeholder="아이디 (영문·숫자 4~30자)" pattern="[A-Za-z0-9]{{4,30}}" required></p>
+            <p><input name=pw type=password placeholder="비밀번호 (8자 이상)" minlength=8 maxlength=100 required></p>
+            <p><input name=pw2 type=password placeholder="비밀번호 확인" minlength=8 maxlength=100 required></p>
+            <button>가입</button></form><p><a href=/>← 메인으로</a></p>"""
 
             class H(BaseHTTPRequestHandler):
-                def send(self, code, body, ctype="text/html; charset=utf-8"):
-                    b = body.encode(); self.send_response(code)
+                timeout = 10
+
+                def send(self, code, body, headers=()):
+                    b = PAGE.format(body=body).encode()
+                    self.reply(code, b, "text/html; charset=utf-8", headers)
+
+                def reply(self, code, b, ctype, headers=()):
+                    self.send_response(code)
                     self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b)))
-                    self.send_header("X-Served-By", INSTANCE); self.end_headers(); self.wfile.write(b)
+                    self.send_header("X-Served-By", INSTANCE)
+                    for k, v in headers:
+                        self.send_header(k, v)
+                    self.end_headers(); self.wfile.write(b)
+
+                def redirect(self, to, headers=()):
+                    self.reply(303, b"", "text/plain", [("Location", to)] + list(headers))
+
+                def token(self):
+                    try:
+                        c = SimpleCookie(self.headers.get("Cookie", ""))
+                        return c["sid"].value if "sid" in c else ""
+                    except Exception:
+                        return ""
+
+                def user(self):
+                    t = self.token()
+                    if not t:
+                        return None
+                    rows = query("SELECT u.id, u.name FROM sessions s JOIN users u ON u.id = s.user_id "
+                                 "WHERE s.token_hash = %s AND s.expires_at > NOW()", (token_hash(t),))
+                    return rows[0] if rows else None
+
+                def cookie(self, value, age):
+                    c = "sid=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax" % (value, age)
+                    if self.headers.get("X-Forwarded-Proto") == "https":
+                        c += "; Secure"
+                    return [("Set-Cookie", c)]
+
+                def main_page(self):
+                    rows, ok = checklist()
+                    body = "<div class=box><b>응답한 서버</b>: %s (%s) · <b>DB 연결</b>: %s</div>" % (INSTANCE, AZ, "정상" if ok else "실패")
+                    try:
+                        me = self.user()
+                        done = {r[0] for r in query("SELECT item_id FROM user_checklist WHERE user_id = %s AND checked = 1", (me[0],))} if me else set()
+                    except Exception:
+                        me, done = None, set()
+                    if me:
+                        boxes = "".join("<p><label><input type=checkbox name=item value=%d%s> %s</label></p>"
+                                        % (i, " checked" if i in done else "", html.escape(t)) for i, t in rows)
+                        body += "<h3>여행 전 체크리스트 (DB 에서 읽음)</h3><form method=post action=/checklist>%s<button>저장</button></form>" % boxes
+                        body += "<h3>여행지 안전 정보</h3><form action=/search><input name=q placeholder=\"국가 이름\" maxlength=50> <button>검색</button></form>"
+                        body += "<h3>%s님</h3><form method=post action=/logout><button>로그아웃</button></form>" % html.escape(me[1])
+                    else:
+                        body += "<p>로그인하면 여행 전 체크리스트와 여행지 안전 정보를 이용할 수 있습니다.</p>" + LOGIN
+                    self.send(200, body, [("Cache-Control", "no-store")])
+
                 def do_GET(self):
                     u = urllib.parse.urlparse(self.path)
                     if u.path == "/health":
-                        return self.send(200, "ok\n", "text/plain")
-                    hashlib.pbkdf2_hmac("sha256", b"safetravel", u.path.encode(), 30000)   # 화면을 만드는 데 드는 계산(부하 실험용)
+                        return self.reply(200, b"ok\n", "text/plain")
                     if u.path == "/":
-                        rows, ok = checklist()
-                        return self.send(200, PAGE.format(inst=INSTANCE, az=AZ, db="정상" if ok else "실패",
-                                         items="".join("<li>%s</li>" % html.escape(r) for r in rows)))
+                        return self.main_page()
+                    if u.path == "/signup":
+                        return self.send(200, SIGNUP.format(msg=""))
                     if u.path == "/search":
-                        q = urllib.parse.parse_qs(u.query).get("q", [""])[0]
-                        return self.send(200, "<p>검색어: %s</p><p>검색 결과 0건</p><p>응답한 서버: %s</p>" % (html.escape(q), INSTANCE))
-                    self.send(404, "not found\n", "text/plain")
+                        q = urllib.parse.parse_qs(u.query).get("q", [""])[0].strip()[:50]
+                        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                        try:
+                            if not self.user():          # 검색은 로그인한 사용자만
+                                return self.send(401, "<p>로그인이 필요합니다.</p>" + LOGIN)
+                            rows = query("SELECT country, level, guide FROM travel_alerts WHERE country LIKE %s ORDER BY country LIMIT 20", (like,)) if q else ()
+                        except Exception:
+                            return self.send(503, "<p>지금은 검색할 수 없습니다.</p>")
+                        found = "".join("<li><b>%s</b>: %d단계 · %s</li>" % (html.escape(c), lv, html.escape(g)) for c, lv, g in rows)
+                        return self.send(200, "<p>검색어: %s</p><p>검색 결과 %d건</p><ul>%s</ul><p>응답한 서버: %s</p><p><a href=/>← 메인으로</a></p>"
+                                         % (html.escape(q), len(rows), found, INSTANCE))
+                    self.reply(404, b"not found\n", "text/plain")
+
                 def do_POST(self):
-                    n = int(self.headers.get("Content-Length") or 0); self.rfile.read(n)
-                    if self.path.startswith("/login"):
-                        return self.send(401, "로그인 실패: 아이디 또는 비밀번호가 올바르지 않습니다\n", "text/plain; charset=utf-8")
-                    self.send(404, "not found\n", "text/plain")
+                    try:
+                        n = int(self.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        n = -1
+                    if not 0 <= n <= 4096:
+                        return self.reply(413, b"too large\n", "text/plain")
+                    form = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace"))
+                    get = lambda k: form.get(k, [""])[0]
+                    path = urllib.parse.urlparse(self.path).path
+                    try:
+                        if path == "/signup":
+                            return self.signup(get("name").strip(), get("user"), get("pw"), get("pw2"))
+                        if path == "/login":
+                            return self.login(get("user"), get("pw"))
+                        if path == "/logout":
+                            if self.token():
+                                query("DELETE FROM sessions WHERE token_hash = %s", (token_hash(self.token()),))
+                            return self.redirect("/", self.cookie("", 0))
+                        if path == "/checklist":
+                            return self.save(form.get("item", []))
+                    except Exception as e:
+                        print("DB 오류:", e, flush=True)
+                        return self.send(503, "<p>지금은 처리할 수 없습니다. 잠시 후 다시 시도하세요.</p>")
+                    self.reply(404, b"not found\n", "text/plain")
+
+                def signup(self, name, user, pw, pw2):
+                    msg = ""
+                    if not 1 <= len(name) <= 50:
+                        msg = "이름을 1~50자로 입력하세요."
+                    elif not re.fullmatch(r"[A-Za-z0-9]{4,30}", user):
+                        msg = "아이디는 영문·숫자 4~30자입니다."
+                    elif not 8 <= len(pw) <= 100:
+                        msg = "비밀번호는 8~100자입니다."
+                    elif pw != pw2:
+                        msg = "비밀번호 확인이 일치하지 않습니다."
+                    else:
+                        salt = os.urandom(16)
+                        try:
+                            query("INSERT INTO users (name, username, salt, pw_hash) VALUES (%s, %s, %s, %s)", (name, user, salt, pw_hash(pw, salt)))
+                            return self.send(200, "<p>가입했습니다. 로그인하세요.</p>" + LOGIN)
+                        except pymysql.err.IntegrityError:
+                            msg = "사용 중인 아이디입니다."
+                    self.send(400, SIGNUP.format(msg=msg))
+
+                def login(self, user, pw):
+                    rows = query("SELECT id, salt, pw_hash FROM users WHERE username = %s", (user[:30],))
+                    uid, salt, saved = rows[0] if rows else (None, b"0" * 16, b"")
+                    if not hmac.compare_digest(pw_hash(pw[:100], salt), saved) or uid is None:
+                        return self.send(401, "<p>로그인 실패: 아이디 또는 비밀번호가 올바르지 않습니다</p>" + LOGIN)
+                    token = os.urandom(32).hex()
+                    query("DELETE FROM sessions WHERE user_id = %s AND expires_at <= NOW()", (uid,))
+                    query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (%s, %s, NOW() + INTERVAL 1 HOUR)", (token_hash(token), uid))
+                    self.redirect("/", self.cookie(token, 3600))
+
+                def save(self, items):
+                    me = self.user()
+                    if not me:
+                        return self.send(401, "<p>로그인이 필요합니다.</p>" + LOGIN)
+                    picked = {int(i) for i in items if i.isdecimal()}
+                    ids = [r[0] for r in query("SELECT id FROM checklist")]
+                    query("INSERT INTO user_checklist (user_id, item_id, checked) VALUES (%s, %s, %s) "
+                          "ON DUPLICATE KEY UPDATE checked = VALUES(checked)", many=[(me[0], i, int(i in picked)) for i in ids])
+                    self.redirect("/")
+
                 def log_message(self, *a):
                     pass
 
-            threading.Thread(target=init_db, daemon=True).start()   # DB 준비를 기다리는 동안에도 /health 는 응답
             ThreadingHTTPServer(("", 80), H).serve_forever()
             APP
             cat > /etc/systemd/system/safetravel.service <<'SVC'
@@ -558,7 +803,7 @@ Resources:
             systemctl enable --now safetravel
   WebAsg:
     Type: AWS::AutoScaling::AutoScalingGroup
-    DependsOn: [AppRoute, AppAssocA, AppAssocB, DbSecretAttach]
+    DependsOn: [AppRoute, AppAssocA, AppAssocB]
     Properties:
       AutoScalingGroupName: hannctl-team3-web-asg
       LaunchTemplate: { LaunchTemplateId: !Ref WebLaunchTemplate, Version: !GetAtt WebLaunchTemplate.LatestVersionNumber }
@@ -643,6 +888,11 @@ Outputs:
   AlbUrl:
     Description: Service URL (open in a browser)
     Value: !Sub http://${Alb.DNSName}
+  AlbDnsName:
+    Description: Target for the domain record
+    Value: !GetAtt Alb.DNSName
+  DbEndpoint:
+    Value: !GetAtt Db.Endpoint.Address
   ClusterName:
     Value: !Ref EksCluster
   NodeGroupName:
