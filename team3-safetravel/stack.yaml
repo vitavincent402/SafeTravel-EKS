@@ -408,7 +408,6 @@ Resources:
       Conditions: [{ Field: path-pattern, Values: [/emergency, /emergency/*] }]
       Actions: [{ Type: forward, TargetGroupArn: !Ref EmergencyTg }]
 
-  # 도메인으로 온 HTTP 요청은 HTTPS 로 돌려보낸다. ALB 주소로 직접 온 요청(점검 스크립트·부하 발생기)은 그대로 HTTP
   AlbAliasRecord:                  # 도메인을 이 스택의 ALB 에 연결. 스택을 지우면 레코드도 삭제된다
     Type: AWS::Route53::RecordSet
     Condition: DnsRecord
@@ -420,6 +419,7 @@ Resources:
       AliasTarget:
         DNSName: !GetAtt Alb.DNSName
         HostedZoneId: !GetAtt Alb.CanonicalHostedZoneID
+  # 도메인으로 온 HTTP 요청은 HTTPS 로 돌려보낸다. ALB 주소로 직접 온 요청(점검 스크립트·부하 발생기)은 그대로 HTTP
   HttpRedirectRule:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
     Condition: RedirectHttp
