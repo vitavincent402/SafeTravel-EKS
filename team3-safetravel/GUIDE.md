@@ -304,7 +304,7 @@ SOC 의 탐지 결과를 근거로 WAF 를 **Block 모드**로 바꾼다. 같은
 ```bash
 aws cloudformation update-stack --stack-name hannctl-team3 --use-previous-template \
   --capabilities CAPABILITY_NAMED_IAM --parameters ParameterKey=WafMode,ParameterValue=Block \
-  $(for k in EksApiAllowedCidrs CertificateArn DomainName EnableDbTls EnableDbEncryption EnableEbsEncryption EnableMultiAz; do echo "ParameterKey=$k,UsePreviousValue=true"; done)
+  $(for k in EksApiAllowedCidrs CertificateArn DomainName HostedZoneId EnableDbTls EnableDbEncryption EnableEbsEncryption EnableMultiAz; do echo "ParameterKey=$k,UsePreviousValue=true"; done)
 aws cloudformation wait stack-update-complete --stack-name hannctl-team3 && echo "WAF 차단 모드 적용 완료"
 ```
 
@@ -483,7 +483,7 @@ bash cleanup.sh
 ```bash
 setp() {   # 사용법: setp EnableDbTls=true
   local P="" k
-  for k in WafMode EksApiAllowedCidrs CertificateArn DomainName EnableDbTls EnableDbEncryption EnableEbsEncryption EnableMultiAz; do
+  for k in WafMode EksApiAllowedCidrs CertificateArn DomainName HostedZoneId EnableDbTls EnableDbEncryption EnableEbsEncryption EnableMultiAz; do
     if [ "$k" = "${1%%=*}" ]; then P="$P ParameterKey=$k,ParameterValue=${1#*=}"
     else P="$P ParameterKey=$k,UsePreviousValue=true"; fi
   done
@@ -499,7 +499,25 @@ setp() {   # 사용법: setp EnableDbTls=true
 aws autoscaling start-instance-refresh --auto-scaling-group-name hannctl-team3-web-asg
 ```
 
-HTTPS 는 `CertificateArn`(필요하면 `DomainName`)을 넣을 때 켜진다. 도메인 연결은 아직 하지 않았다.
+### 도메인과 HTTPS 연결
+
+호스팅 영역 `www.travelsafe.click` 과 ACM 인증서(서울 리전)는 스택 밖에 한 번 만들어 두고 지우지 않는다. 1단계의 스택 생성 명령에 아래 값을 더하면 HTTPS 가 켜지고, ALB 를 가리키는 A 레코드가 자동으로 만들어진다. 스택을 지우면 레코드도 삭제된다.
+
+| 파라미터 | 값 |
+|---|---|
+| `CertificateArn` | 발급된 인증서의 ARN |
+| `DomainName` | `www.travelsafe.click` |
+| `HostedZoneId` | Route 53 → 호스팅 영역 `www.travelsafe.click` 의 호스팅 영역 ID |
+
+```bash
+  --parameters ParameterKey=CertificateArn,ParameterValue=(인증서 ARN) \
+               ParameterKey=DomainName,ParameterValue=www.travelsafe.click \
+               ParameterKey=HostedZoneId,ParameterValue=(호스팅 영역 ID) \
+```
+
+- 같은 이름의 A 레코드를 손으로 만들어 두면 스택 생성이 실패한다. 먼저 삭제한다.
+- 스택을 만드는 사용자는 이 호스팅 영역의 레코드를 만들고 지울 권한이 필요하다.
+- `HostedZoneId` 를 비우면 A 레코드를 만들지 않는다.
 
 ---
 

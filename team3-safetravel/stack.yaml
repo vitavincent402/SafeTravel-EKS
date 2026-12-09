@@ -31,6 +31,10 @@ Parameters:
     Type: String
     Default: ''
     Description: Service domain. With CertificateArn, HTTP requests for this host are redirected to HTTPS
+  HostedZoneId:
+    Type: String
+    Default: ''
+    Description: Route 53 hosted zone ID of DomainName. With CertificateArn and DomainName, the stack creates the A (alias) record to the ALB
   EnableDbTls:
     Type: String
     AllowedValues: ['false', 'true']
@@ -60,6 +64,7 @@ Conditions:
   WafBlock: !Equals [!Ref WafMode, Block]
   HasCert: !Not [!Equals [!Ref CertificateArn, '']]
   RedirectHttp: !And [!Condition HasCert, !Not [!Equals [!Ref DomainName, '']]]
+  DnsRecord: !And [!Condition RedirectHttp, !Not [!Equals [!Ref HostedZoneId, '']]]
 
 Resources:
   # ------------------------------------------------------------------ 네트워크
@@ -404,6 +409,17 @@ Resources:
       Actions: [{ Type: forward, TargetGroupArn: !Ref EmergencyTg }]
 
   # 도메인으로 온 HTTP 요청은 HTTPS 로 돌려보낸다. ALB 주소로 직접 온 요청(점검 스크립트·부하 발생기)은 그대로 HTTP
+  AlbAliasRecord:                  # 도메인을 이 스택의 ALB 에 연결. 스택을 지우면 레코드도 삭제된다
+    Type: AWS::Route53::RecordSet
+    Condition: DnsRecord
+    DependsOn: HttpsListener
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt Alb.DNSName
+        HostedZoneId: !GetAtt Alb.CanonicalHostedZoneID
   HttpRedirectRule:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
     Condition: RedirectHttp
