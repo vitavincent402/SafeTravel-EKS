@@ -956,6 +956,14 @@ Resources:
     Properties:
       Url: !GetAtt EksCluster.OpenIdConnectIssuerUrl
       ClientIdList: [sts.amazonaws.com]
+  # [3조 추가] 긴급 정보 접속 로그를 모으는 곳 (SOC 분석용, 1일 보관)
+  EksAppLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: /hannctl/team3/eks-emergency
+      RetentionInDays: 1
   # [3조 추가] 노드 로그를 읽어 커널·네트워크·디스크 문제를 찾아내는 애드온 (노드 자동 복구가 이 신호로 교체)
   NodeMonitoringAgent:
     Type: AWS::EKS::Addon
