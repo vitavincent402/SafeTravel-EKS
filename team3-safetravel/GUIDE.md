@@ -276,7 +276,7 @@ kubectl -n safetravel scale deploy loadgen --replicas=0
 
 처음 WAF 는 **Count 모드**다. 규칙에 걸린 요청을 기록만 하고 통과시킨다. 콘솔의 **WAF & Shield → Web ACLs**(리전: 서울) **→ hannctl-team3-waf → Rules** 탭을 보면 규칙 3개의 Action 이 모두 count 다.
 
-**[3조 수정]** 3조가 규칙을 추가해 지금은 9개가 보인다. `IOC-BlockList`(항상 Block, 목록이 비어 있음)와 `All-RateLimit`(항상 Count)을 뺀 7개가 Count 다.
+**[3조 수정]** 3조가 규칙을 추가해 지금은 9개가 보인다. `IOC-BlockList`(항상 Block, 목록이 비어 있음), `AWS-IpReputation`(항상 Block), `All-RateLimit`(항상 Count)을 뺀 6개가 Count 다.
 
 ![WAF 규칙 - Count](img/05-waf-rules-count.jpg)
 
@@ -405,7 +405,7 @@ TOKEN=$(aws wafv2 get-ip-set --name hannctl-team3-ioc-block --scope REGIONAL --i
 aws wafv2 update-ip-set --name hannctl-team3-ioc-block --scope REGIONAL --id $ID --lock-token $TOKEN --addresses '[]'
 ```
 
-> **[3조 추가]** 원본에 더한 보안 항목: WAF 규칙 `IOC-BlockList`(항상 Block), `AWS-IpReputation`·`AWS-KnownBadInputs`·`AWS-LinuxRules`(WafMode 를 따름, OWASP Top 10:2025 중 WAF 로 막을 수 있는 항목 보강), `Scanner-Paths`(`/.env`·`/.git`·`/phpmyadmin`, 인코딩 우회 대비, WafMode 를 따름), `Login-RateLimit` 에 `/signup` 포함(봇 대량 가입), `All-RateLimit`(같은 IP 1분 300회 초과 관찰, 항상 Count, 부하 발생기 NAT IP 제외), VPC Flow Logs(거부된 접속만, `/hannctl/team3/vpc-flow-logs`), WAF 로그의 `cookie`·`authorization` 헤더 가림(로그인 세션 값이 로그에 남지 않음), EKS API 허용 IP 파라미터. SOC 대시보드에는 새 규칙 이름이 나타날 수 있다.
+> **[3조 추가]** 원본에 더한 보안 항목: WAF 규칙 `IOC-BlockList`·`AWS-IpReputation`(항상 Block), `AWS-KnownBadInputs`·`AWS-LinuxRules`(WafMode 를 따름, OWASP Top 10:2025 중 WAF 로 막을 수 있는 항목 보강), `Scanner-Paths`(`/.env`·`/.git`·`/phpmyadmin`, 인코딩 우회 대비, WafMode 를 따름), `Login-RateLimit` 에 `/signup` 포함(봇 대량 가입), `All-RateLimit`(같은 IP 1분 300회 초과 관찰, 항상 Count, 부하 발생기 NAT IP 제외), VPC Flow Logs(거부된 접속만, `/hannctl/team3/vpc-flow-logs`), WAF 로그의 `cookie`·`authorization` 헤더 가림(로그인 세션 값이 로그에 남지 않음), EKS API 허용 IP 파라미터. SOC 대시보드에는 새 규칙 이름이 나타날 수 있다.
 
 ---
 
