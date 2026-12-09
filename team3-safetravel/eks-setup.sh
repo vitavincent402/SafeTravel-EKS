@@ -258,6 +258,8 @@ YAML
 # ----------------------------------------------------------------------------
 step 4/6 "긴급 정보 Pod 준비 대기"
 kubectl -n "$NS" rollout status deploy/emergency --timeout=180s
+# [3조 추가] Envoy 입구가 준비될 때까지 기다린다 (Envoy Pod 2개와 노드 30080 문이 만들어짐)
+kubectl -n "$NS" wait --for=condition=Programmed gateway/emergency-gw --timeout=180s
 
 # ----------------------------------------------------------------------------
 step 5/6 "노드 그룹을 ALB 대상 그룹에 연결 (/emergency → 노드의 30080 포트)"
