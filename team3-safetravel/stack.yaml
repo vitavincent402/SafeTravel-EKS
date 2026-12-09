@@ -914,7 +914,7 @@ Resources:
     Properties:
       LaunchTemplateName: hannctl-team3-node
       LaunchTemplateData:
-        MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 2 }
+        MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
         BlockDeviceMappings:
           - DeviceName: /dev/xvda
             Ebs: { Encrypted: !If [EbsEncrypted, true, false], VolumeSize: 20, VolumeType: gp3 }
