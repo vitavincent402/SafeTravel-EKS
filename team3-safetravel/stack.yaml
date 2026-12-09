@@ -948,6 +948,7 @@ Resources:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEKS_CNI_Policy
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/CloudWatchAgentServerPolicy   # [3조 추가] Container Insights 에이전트가 노드 역할로 지표·로그를 보낸다
   NodeGroup:
     Type: AWS::EKS::Nodegroup
     DependsOn: [AppRoute, AppAssocA, AppAssocB, EmergencyTg]   # 지울 때 노드 그룹이 대상 그룹보다 먼저 지워지게
@@ -969,6 +970,18 @@ Resources:
       ClusterName: !Ref EksCluster
       AddonName: metrics-server
       ResolveConflicts: OVERWRITE
+  # [3조 추가] SOC 연계: Container Insights. 노드·파드 CPU/메모리 성능 로그를
+  # /aws/containerinsights/hannctl-team3-eks/performance 로 보낸다(요금 발생, 크레딧 적용).
+  # 로그 그룹은 에이전트가 만들게 두고 스택에 넣지 않는다(DB 감사 로그와 같은 이유). 보관 7일은 스택 밖에서 한 번 설정.
+  ContainerInsights:
+    Type: AWS::EKS::Addon
+    DependsOn: [NodeGroup, MetricsServer]
+    Properties:
+      ClusterName: !Ref EksCluster
+      AddonName: amazon-cloudwatch-observability
+      ResolveConflicts: OVERWRITE
+      # SOC 는 performance 로그만 읽는다. 컨테이너 로그(application·dataplane·host)는 양이 많아 요금이 커지므로 끈다
+      ConfigurationValues: '{"containerLogs":{"enabled":false}}'
 
 Outputs:
   AlbUrl:
