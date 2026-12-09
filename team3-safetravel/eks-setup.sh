@@ -145,6 +145,17 @@ spec:
   behavior:
     scaleDown: { stabilizationWindowSeconds: 60 }
 ---
+# PDB: 노드를 비울 때 긴급 정보 Pod 를 한 번에 1개씩만 내보낸다
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: emergency-pdb
+  namespace: safetravel
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: emergency }
+---
 # 부하 발생기: 평소에는 0개. 재난 상황을 재현할 때 개수를 늘리면 ALB 로 요청을 쏟아낸다
 apiVersion: apps/v1
 kind: Deployment
