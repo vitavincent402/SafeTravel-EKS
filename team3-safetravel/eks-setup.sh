@@ -133,6 +133,77 @@ spec:
   ports:
     - { port: 80, targetPort: 80 }
 ---
+# [3조 추가] Envoy 설정: 노드 30080 으로 받고(로드밸런서 추가 생성 안 함), 2개를 가용 영역에 나눠 두고, 한 번에 1개씩만 내보낸다
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: emergency-proxy
+  namespace: safetravel
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 2
+        pod:
+          labels: { app: envoy-emergency }
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: topology.kubernetes.io/zone
+              whenUnsatisfiable: ScheduleAnyway
+              labelSelector:
+                matchLabels: { app: envoy-emergency }
+      envoyPDB:
+        maxUnavailable: 1
+      envoyService:
+        type: NodePort
+        externalTrafficPolicy: Cluster
+        patch:
+          type: StrategicMerge
+          value:
+            spec:
+              ports:
+                - port: 80
+                  nodePort: 30080
+---
+# [3조 추가] 입구 종류: Envoy Gateway 가 관리한다
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: eg
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+# [3조 추가] 입구: 80 으로 받는다. 위 EnvoyProxy 설정대로 Envoy Pod 를 띄운다
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: emergency-gw
+  namespace: safetravel
+spec:
+  gatewayClassName: eg
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: emergency-proxy
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+---
+# [3조 추가] 안내판: /emergency 로 시작하는 요청은 emergency Service 로 보낸다 (요청마다 Pod 를 고른다)
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: emergency
+  namespace: safetravel
+spec:
+  parentRefs: [{ name: emergency-gw }]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /emergency } }]
+      backendRefs: [{ name: emergency, port: 80 }]
+---
 # HPA: Pod CPU 평균이 요청량의 50% 를 넘으면 Pod 를 늘린다 (2개 ~ 8개)
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
