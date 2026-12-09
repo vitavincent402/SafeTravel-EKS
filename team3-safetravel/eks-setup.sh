@@ -279,9 +279,15 @@ aws elbv2 describe-target-health --target-group-arn "$TG" \
 # ----------------------------------------------------------------------------
 step 6/6 "동작 확인"
 kubectl -n "$NS" get deploy,svc,hpa,pods -o wide
+# [3조 추가] Envoy 입구 확인: 입구·안내판 상태, Envoy Pod 가 어느 노드에 있는지, 노드 30080 문
+kubectl -n "$NS" get gateway,httproute
+kubectl -n envoy-gateway-system get pods,svc -l gateway.envoyproxy.io/owning-gateway-name=emergency-gw -o wide
 echo
 printf '  메인 화면      %s/            → HTTP %s\n' "$ALB" "$(curl -s -o /dev/null -w '%{http_code}' "$ALB/")"
 printf '  긴급 정보 화면 %s/emergency/  → HTTP %s\n' "$ALB" "$(curl -s -o /dev/null -w '%{http_code}' "$ALB/emergency/")"
+# [3조 추가] 요청 분산 확인: 10번 요청해서 응답한 Pod 이름을 센다 (한 Pod 에 몰리지 않고 섞이면 정상)
+echo "  긴급 정보 응답 Pod (10번 요청):"
+for i in $(seq 1 10); do curl -s "$ALB/emergency/pod"; done | sort | uniq -c
 # 실습 중에 쓸 서비스 주소(ALB)와 WAF 로그 요약 명령(waflog)을 저장한다
 cat > ~/team3.env <<ENV
 export AWS_REGION=ap-northeast-2 AWS_PAGER=""
