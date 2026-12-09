@@ -938,6 +938,8 @@ Resources:
         Id: !Ref NodeLaunchTemplate
         Version: !GetAtt NodeLaunchTemplate.LatestVersionNumber
       ScalingConfig: { MinSize: 2, DesiredSize: 2, MaxSize: 3 }
+      NodeRepairConfig:   # [3조 추가] 일을 못 하는 노드를 자동으로 재부팅·교체
+        Enabled: true
       Labels: { app: safetravel }
       Tags: { Name: hannctl-team3-node, Project: hannctl, 'hannctl:scenario': team3 }
   # HPA 가 Pod CPU 사용량을 알 수 있게 해 주는 애드온
