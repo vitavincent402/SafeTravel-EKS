@@ -3,7 +3,8 @@
 #   {"action": "create"}  평일 09:05  스택 생성 시작 (이미 있으면 건너뜀)
 #   {"action": "warn"}    평일 17:20  "10분 뒤 삭제" 알림
 #   {"action": "delete"}  평일 17:30  노드 그룹-ALB 연결 해제 후 스택 삭제
-#   CloudFormation 상태 변경 이벤트  생성 완료 → 조원 EKS 접근 등록·알림 / 삭제 완료 → DB 비밀값 정리·알림
+#   CloudFormation 상태 변경 이벤트  생성 완료 → 조원·준비 작업 역할 EKS 등록, 준비 작업(CodeBuild: db-setup.sh·eks-setup.sh) 시작, 알림
+#                                    삭제 완료 → DB 비밀값 정리·알림
 # 자동 삭제를 하루 건너뛰려면: SSM 파라미터 /hannctl/team3/auto-delete 값을 off 로 바꾼다 (다음 날 09:05 에 자동으로 on)
 import json, os, urllib.request
 import boto3
@@ -116,8 +117,11 @@ def after_create():  # 자동 생성은 이 역할이 클러스터 관리자가 
         eks.associate_access_policy(clusterName=o['ClusterName'], principalArn=arn,
                                     policyArn='arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy',
                                     accessScope={'type': 'cluster'})
+    setup = os.environ.get('SETUP_PROJECT')
+    if setup:  # db-setup.sh·eks-setup.sh 를 CodeBuild 에서 자동 실행 (약 5분, 끝나면 "준비 작업" 알림)
+        boto3.client('codebuild', region_name=REGION).start_build(projectName=setup)
     notify('생성 완료', f'인프라 생성 완료. 서비스 주소: {o.get("AlbUrl", "-")}\n'
-           'SOC 는 5분쯤 뒤 연결 확인, 컨테이너 담당은 eks-setup.sh 를 실행하세요.')
+           'DB 준비와 긴급 정보 구성을 자동으로 시작했습니다(약 5분, 끝나면 "준비 작업" 알림). SOC 는 5분쯤 뒤 연결 확인하세요.')
 
 
 def after_delete():  # cleanup.sh 3단계: DB 비밀값을 보관 기간 없이 지워 다음 날 같은 이름으로 다시 만들 수 있게 한다
