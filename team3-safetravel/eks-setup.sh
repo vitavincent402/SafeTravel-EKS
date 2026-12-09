@@ -117,17 +117,17 @@ spec:
         - name: page
           configMap: { name: emergency-page, items: [{ key: index.html, path: index.html }] }
 ---
-# Service: 모든 노드의 30080 포트로 들어온 요청을 긴급 정보 Pod 들에 나눠 준다 (ALB 가 이 포트로 보낸다)
+# Service: [3조 추가] 클러스터 안에서만 쓰는 창구. 노드 30080 은 Envoy 가 받고, Envoy 가 요청마다 이 Service 의 Pod 에 나눠 준다
 apiVersion: v1
 kind: Service
 metadata:
   name: emergency
   namespace: safetravel
 spec:
-  type: NodePort
+  type: ClusterIP
   selector: { app: emergency }
   ports:
-    - { port: 80, targetPort: 80, nodePort: 30080 }
+    - { port: 80, targetPort: 80 }
 ---
 # HPA: Pod CPU 평균이 요청량의 50% 를 넘으면 Pod 를 늘린다 (2개 ~ 8개)
 apiVersion: autoscaling/v2
