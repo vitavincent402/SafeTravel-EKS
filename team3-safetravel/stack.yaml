@@ -684,7 +684,11 @@ Resources:
             def pw_hash(pw, salt):
                 return hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 600000)
 
+            SOC_ACTIVITY = os.environ.get("SOC_ACTIVITY_LOG", "on") != "off"   # off 로 두면 검색·체크리스트 활동 로그만 끈다(부하 시험용)
+
             def soc_log(kind, ip, **kw):          # SOC 용 한 줄 로그. 비밀번호·검색어·체크리스트 내용은 적지 않는다
+                if kind == "soc_activity" and not SOC_ACTIVITY:
+                    return
                 print(json.dumps({kind: dict(ip=ip, **kw)}, ensure_ascii=False), flush=True)
 
             def token_hash(token):
@@ -843,7 +847,9 @@ Resources:
                     rows = query("SELECT id, salt, pw_hash FROM users WHERE username = %s", (user[:30],))
                     uid, salt, saved = rows[0] if rows else (None, b"0" * 16, b"")
                     if not hmac.compare_digest(pw_hash(pw[:100], salt), saved) or uid is None:
-                        soc_log("soc_login", self.client_ip(), username=user[:30], success=False)
+                        # DB 에 없는 아이디는 비밀번호를 아이디 칸에 잘못 넣은 것일 수 있어 해시 앞 8자리만 남긴다(SOC 는 횟수·종류 수로 탐지)
+                        shown = user[:30] if uid is not None else "unknown-" + hashlib.sha256(user[:30].encode()).hexdigest()[:8]
+                        soc_log("soc_login", self.client_ip(), username=shown, success=False)
                         return self.send(401, "<p>로그인 실패: 아이디 또는 비밀번호가 올바르지 않습니다</p>" + LOGIN)
                     token = os.urandom(32).hex()
                     query("DELETE FROM sessions WHERE user_id = %s AND expires_at <= NOW()", (uid,))
@@ -872,6 +878,7 @@ Resources:
             Description=SafeTravel web
             After=network-online.target
             [Service]
+            EnvironmentFile=-/etc/default/safetravel
             ExecStartPre=/bin/mkdir -p /var/log/safetravel
             ExecStart=/usr/bin/python3 /opt/safetravel/app.py
             StandardOutput=append:/var/log/safetravel/app.log
