@@ -950,6 +950,12 @@ Resources:
       ClusterName: !Ref EksCluster
       AddonName: metrics-server
       ResolveConflicts: OVERWRITE
+  # [3조 추가] IRSA: 클러스터를 IAM 에 "믿을 수 있는 신분증 발급처(OIDC)"로 등록한다
+  EksOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: !GetAtt EksCluster.OpenIdConnectIssuerUrl
+      ClientIdList: [sts.amazonaws.com]
   # [3조 추가] 노드 로그를 읽어 커널·네트워크·디스크 문제를 찾아내는 애드온 (노드 자동 복구가 이 신호로 교체)
   NodeMonitoringAgent:
     Type: AWS::EKS::Addon
