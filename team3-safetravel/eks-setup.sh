@@ -32,6 +32,10 @@ kubectl get nodes -o wide
 
 # ----------------------------------------------------------------------------
 step 3/6 "Kubernetes 리소스 만들기 (Namespace · ConfigMap · Deployment · Service · HPA · 부하 발생기)"
+# [3조 추가] Envoy Gateway 설치: 요청 하나하나를 Pod 에 나눠 주는 입구(Gateway API). 이미 있으면 그대로 둔다
+EG_VERSION=v1.10.0
+kubectl apply --server-side -f "https://github.com/envoyproxy/gateway/releases/download/${EG_VERSION}/install.yaml" >/dev/null
+kubectl wait --for=condition=Available deployment/envoy-gateway -n envoy-gateway-system --timeout=300s
 sed "s#__ALB__#${ALB}#g" <<'YAML' | kubectl apply -f -
 apiVersion: v1
 kind: Namespace
