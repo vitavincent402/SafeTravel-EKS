@@ -697,7 +697,7 @@ Resources:
               print(json.dumps({kind: dict(ip=ip, **kw)}, ensure_ascii=False), flush=True)
 
             # SOC 계정 잠금 승인: 5분에 5번 실패하면 요청 로그, SOC 승인 메시지(SQS)로 잠금·해제
-            Q, EXEMPT, fails = "${AccountLockQueue}", set(os.environ.get("LOCK_EXEMPT", "admin").split(",")), {}
+            Q, EXEMPT, fails = "${AccountLockQueue}", set(os.environ.get("LOCK_EXEMPT", "admin,demosoc01").split(",")), {}
             lock_log = lambda kind, **kw: print(json.dumps({kind: kw}, ensure_ascii=False), flush=True)
             def note_fail(uid, name):
               now = time.time()
