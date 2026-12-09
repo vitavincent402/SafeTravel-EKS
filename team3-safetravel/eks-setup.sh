@@ -21,6 +21,7 @@ case "$status" in
   *) echo "  스택 상태가 '$status' 입니다. CloudFormation 콘솔에서 CREATE_COMPLETE 가 된 뒤 다시 실행하세요."; exit 1 ;;
 esac
 ALB=$(out AlbUrl); CLUSTER=$(out ClusterName); NG=$(out NodeGroupName); TG=$(out EmergencyTargetGroupArn)
+FB_ROLE=$(out FluentBitRoleArn)   # [3조 추가] 로그 수집 Pod 에 붙일 IRSA 역할
 echo "  서비스 주소 : $ALB"
 echo "  EKS 클러스터: $CLUSTER  /  노드 그룹: $NG"
 
@@ -36,7 +37,7 @@ step 3/6 "Kubernetes 리소스 만들기 (Namespace · ConfigMap · Deployment �
 EG_VERSION=v1.10.0
 kubectl apply --server-side -f "https://github.com/envoyproxy/gateway/releases/download/${EG_VERSION}/install.yaml" >/dev/null
 kubectl wait --for=condition=Available deployment/envoy-gateway -n envoy-gateway-system --timeout=300s
-sed "s#__ALB__#${ALB}#g" <<'YAML' | kubectl apply -f -
+sed -e "s#__ALB__#${ALB}#g" -e "s#__FLUENTBIT_ROLE__#${FB_ROLE}#g" <<'YAML' | kubectl apply -f -
 apiVersion: v1
 kind: Namespace
 metadata:
