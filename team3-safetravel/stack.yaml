@@ -908,6 +908,22 @@ Resources:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEKS_CNI_Policy
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+  # [3조 추가] EKS 노드 시작 템플릿: 디스크 암호화(웹 서버와 같은 EnableEbsEncryption 스위치), IMDSv2
+  NodeLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: hannctl-team3-node
+      LaunchTemplateData:
+        MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 2 }
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: { Encrypted: !If [EbsEncrypted, true, false], VolumeSize: 20, VolumeType: gp3 }
+        TagSpecifications:
+          - ResourceType: volume
+            Tags:
+              - { Key: Name, Value: hannctl-team3-node }
+              - { Key: Project, Value: hannctl }
+              - { Key: 'hannctl:scenario', Value: team3 }
   NodeGroup:
     Type: AWS::EKS::Nodegroup
     DependsOn: [AppRoute, AppAssocA, AppAssocB, EmergencyTg]   # 지울 때 노드 그룹이 대상 그룹보다 먼저 지워지게
