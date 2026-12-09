@@ -1,0 +1,573 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  hannctl team3 SafeTravel - disaster traffic surge and attack response
+  (VPC, ALB + WAF, EC2 Auto Scaling, RDS MariaDB, Secrets Manager, EKS node group)
+
+# 이 파일 하나로 AWS 인프라 전체를 만든다.
+# EKS 내부(Deployment, Service, HPA)는 eks-setup.sh 가 만든다.
+
+Parameters:
+  WafMode:
+    Type: String
+    AllowedValues: [Count, Block]
+    Default: Count
+    Description: Count = detect only (allow), Block = block detected requests
+
+Conditions:
+  WafBlock: !Equals [!Ref WafMode, Block]
+
+Resources:
+  # ------------------------------------------------------------------ 네트워크
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.30.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: hannctl-team3-vpc }]
+
+  Igw:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{ Key: Name, Value: hannctl-team3-igw }]
+  IgwAttach:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref Igw }
+
+  # 공개 서브넷: ALB, NAT 게이트웨이
+  PublicA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.30.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: hannctl-team3-public-a }]
+  PublicB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.30.1.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: hannctl-team3-public-b }]
+  # 앱 서브넷(사설): EC2 웹 서버, EKS 노드
+  AppA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.30.10.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags: [{ Key: Name, Value: hannctl-team3-app-a }]
+  AppB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.30.11.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags: [{ Key: Name, Value: hannctl-team3-app-b }]
+  # DB 서브넷(사설, 인터넷 경로 없음): RDS
+  DbA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.30.20.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags: [{ Key: Name, Value: hannctl-team3-db-a }]
+  DbB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.30.21.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags: [{ Key: Name, Value: hannctl-team3-db-b }]
+
+  PublicRt:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: hannctl-team3-public-rt }]
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: IgwAttach
+    Properties: { RouteTableId: !Ref PublicRt, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Igw }
+  PublicAssocA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PublicA, RouteTableId: !Ref PublicRt }
+  PublicAssocB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PublicB, RouteTableId: !Ref PublicRt }
+
+  NatEip:
+    Type: AWS::EC2::EIP
+    DependsOn: IgwAttach
+    Properties:
+      Domain: vpc
+      Tags: [{ Key: Name, Value: hannctl-team3-nat-eip }]
+  Nat:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      SubnetId: !Ref PublicA
+      AllocationId: !GetAtt NatEip.AllocationId
+      Tags: [{ Key: Name, Value: hannctl-team3-nat }]
+
+  AppRt:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: hannctl-team3-app-rt }]
+  AppRoute:
+    Type: AWS::EC2::Route
+    Properties: { RouteTableId: !Ref AppRt, DestinationCidrBlock: 0.0.0.0/0, NatGatewayId: !Ref Nat }
+  AppAssocA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref AppA, RouteTableId: !Ref AppRt }
+  AppAssocB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref AppB, RouteTableId: !Ref AppRt }
+
+  DbRt:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: hannctl-team3-db-rt }]
+  DbAssocA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref DbA, RouteTableId: !Ref DbRt }
+  DbAssocB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref DbB, RouteTableId: !Ref DbRt }
+
+  # ------------------------------------------------------------------ 보안 그룹
+  AlbSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: hannctl-team3-alb-sg
+      GroupDescription: ALB - allow 80 from internet
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
+      Tags: [{ Key: Name, Value: hannctl-team3-alb-sg }]
+  WebSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: hannctl-team3-web-sg
+      GroupDescription: EC2 web - allow 80 only from ALB
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, SourceSecurityGroupId: !Ref AlbSg }
+      Tags: [{ Key: Name, Value: hannctl-team3-web-sg }]
+  DbSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: hannctl-team3-db-sg
+      GroupDescription: RDS - allow 3306 only from EC2 web
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 3306, ToPort: 3306, SourceSecurityGroupId: !Ref WebSg }
+      Tags: [{ Key: Name, Value: hannctl-team3-db-sg }]
+  # ALB → EKS 노드의 NodePort(30080) 허용 (EKS 가 만든 클러스터 보안 그룹에 규칙 추가)
+  NodePortFromAlb:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt EksCluster.ClusterSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 30080
+      ToPort: 30080
+      SourceSecurityGroupId: !Ref AlbSg
+      Description: ALB to emergency NodePort
+
+  # ------------------------------------------------------------------ DB (RDS + Secrets Manager)
+  DbSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: hannctl-team3-db
+      Description: SafeTravel DB connection info (password auto-generated)
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"admin"}'
+        GenerateStringKey: password
+        PasswordLength: 20
+        ExcludePunctuation: true
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupName: hannctl-team3-db-subnets
+      DBSubnetGroupDescription: SafeTravel DB subnets
+      SubnetIds: [!Ref DbA, !Ref DbB]
+  Db:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: hannctl-team3-db
+      Engine: mariadb
+      DBInstanceClass: db.t3.micro
+      AllocatedStorage: '20'
+      StorageType: gp3
+      DBName: safetravel
+      MasterUsername: !Sub '{{resolve:secretsmanager:${DbSecret}:SecretString:username}}'
+      MasterUserPassword: !Sub '{{resolve:secretsmanager:${DbSecret}:SecretString:password}}'
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups: [!Ref DbSg]
+      PubliclyAccessible: false
+      MultiAZ: false
+      BackupRetentionPeriod: 1
+      DeleteAutomatedBackups: true
+      DeletionProtection: false
+  # 비밀에 DB 주소(host)도 함께 넣는다 → 서버는 비밀 하나만 읽으면 된다
+  DbSecretAttach:
+    Type: AWS::SecretsManager::SecretTargetAttachment
+    Properties:
+      SecretId: !Ref DbSecret
+      TargetId: !Ref Db
+      TargetType: AWS::RDS::DBInstance
+
+  # ------------------------------------------------------------------ ALB + 대상 그룹
+  Alb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: hannctl-team3-alb
+      Scheme: internet-facing
+      Type: application
+      Subnets: [!Ref PublicA, !Ref PublicB]
+      SecurityGroups: [!Ref AlbSg]
+  WebTg:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: hannctl-team3-web
+      VpcId: !Ref Vpc
+      Protocol: HTTP
+      Port: 80
+      TargetType: instance
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 5
+      HealthCheckTimeoutSeconds: 4
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+      TargetGroupAttributes:
+        - { Key: deregistration_delay.timeout_seconds, Value: '10' }
+  EmergencyTg:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: hannctl-team3-emergency
+      VpcId: !Ref Vpc
+      Protocol: HTTP
+      Port: 30080
+      TargetType: instance
+      HealthCheckPath: /emergency/healthz
+      HealthCheckIntervalSeconds: 5
+      HealthCheckTimeoutSeconds: 4
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+      TargetGroupAttributes:
+        - { Key: deregistration_delay.timeout_seconds, Value: '10' }
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref Alb
+      Port: 80
+      Protocol: HTTP
+      DefaultActions: [{ Type: forward, TargetGroupArn: !Ref WebTg }]
+  # /emergency 로 오는 요청만 EKS 로 보낸다
+  EmergencyRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref Listener
+      Priority: 10
+      Conditions: [{ Field: path-pattern, Values: [/emergency, /emergency/*] }]
+      Actions: [{ Type: forward, TargetGroupArn: !Ref EmergencyTg }]
+
+  # ------------------------------------------------------------------ WAF
+  WebAcl:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name: hannctl-team3-waf
+      Scope: REGIONAL
+      DefaultAction: { Allow: {} }
+      VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: hannctl-team3-waf }
+      Rules:
+        - Name: AWS-CommonRules            # 일반 웹 공격(XSS, 악성 경로 등)
+          Priority: 1
+          OverrideAction: !If [WafBlock, { None: {} }, { Count: {} }]
+          Statement: { ManagedRuleGroupStatement: { VendorName: AWS, Name: AWSManagedRulesCommonRuleSet } }
+          VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: common }
+        - Name: AWS-SQLiRules              # SQL Injection
+          Priority: 2
+          OverrideAction: !If [WafBlock, { None: {} }, { Count: {} }]
+          Statement: { ManagedRuleGroupStatement: { VendorName: AWS, Name: AWSManagedRulesSQLiRuleSet } }
+          VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: sqli }
+        - Name: Login-RateLimit            # 로그인 무차별 대입: 같은 IP 가 1분에 20회 넘게 /login 요청
+          Priority: 3
+          Action: !If [WafBlock, { Block: {} }, { Count: {} }]
+          Statement:
+            RateBasedStatement:
+              Limit: 20
+              EvaluationWindowSec: 60
+              AggregateKeyType: IP
+              ScopeDownStatement:
+                ByteMatchStatement:
+                  FieldToMatch: { UriPath: {} }
+                  PositionalConstraint: STARTS_WITH
+                  SearchString: /login
+                  TextTransformations: [{ Priority: 0, Type: NONE }]
+          VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: login-rate }
+  WebAclAssoc:
+    Type: AWS::WAFv2::WebACLAssociation
+    Properties: { ResourceArn: !Ref Alb, WebACLArn: !GetAtt WebAcl.Arn }
+  # WAF 로그 → CloudWatch Logs (SOC 가 읽는 곳). 이름은 반드시 aws-waf-logs- 로 시작해야 한다
+  WafLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: aws-waf-logs-hannctl-team3
+      RetentionInDays: 7
+  WafLogging:
+    Type: AWS::WAFv2::LoggingConfiguration
+    DependsOn: WafLogGroup
+    Properties:
+      ResourceArn: !GetAtt WebAcl.Arn
+      LogDestinationConfigs:
+        - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:aws-waf-logs-hannctl-team3
+
+  # ------------------------------------------------------------------ EC2 웹 서버 (Auto Scaling)
+  WebRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: hannctl-team3-web-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: ec2.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore   # SSH 없이 Session Manager 로 접속
+      Policies:
+        - PolicyName: read-db-secret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement: [{ Effect: Allow, Action: secretsmanager:GetSecretValue, Resource: !Ref DbSecret }]
+  WebProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: hannctl-team3-web-profile
+      Roles: [!Ref WebRole]
+  WebLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: hannctl-team3-web
+      LaunchTemplateData:
+        ImageId: '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
+        InstanceType: t3.micro
+        IamInstanceProfile: { Arn: !GetAtt WebProfile.Arn }
+        SecurityGroupIds: [!Ref WebSg]
+        MetadataOptions: { HttpTokens: required }
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - { Key: Name, Value: hannctl-team3-web }
+              - { Key: Project, Value: hannctl }
+              - { Key: 'hannctl:scenario', Value: team3 }
+          - ResourceType: volume
+            Tags:
+              - { Key: Name, Value: hannctl-team3-web }
+              - { Key: Project, Value: hannctl }
+              - { Key: 'hannctl:scenario', Value: team3 }
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            # SafeTravel 웹 서버: 메인 화면, 체크리스트(DB), 검색, 로그인
+            dnf install -y python3 mariadb105 >/dev/null
+            mkdir -p /opt/safetravel
+            cat > /opt/safetravel/app.py <<'APP'
+            import hashlib, html, json, subprocess, threading, time, urllib.parse, urllib.request
+            from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+            def imds(path):
+                tok = urllib.request.urlopen(urllib.request.Request("http://169.254.169.254/latest/api/token", method="PUT",
+                      headers={"X-aws-ec2-metadata-token-ttl-seconds": "300"}), timeout=2).read().decode()
+                return urllib.request.urlopen(urllib.request.Request("http://169.254.169.254/latest/meta-data/" + path,
+                      headers={"X-aws-ec2-metadata-token": tok}), timeout=2).read().decode()
+
+            INSTANCE, AZ = imds("instance-id"), imds("placement/availability-zone")
+            CNF = "/opt/safetravel/db.cnf"
+
+            def load_secret():
+                s = json.loads(subprocess.check_output(["aws", "secretsmanager", "get-secret-value", "--region", "${AWS::Region}",
+                     "--secret-id", "${DbSecret}", "--query", "SecretString", "--output", "text"]))
+                with open(CNF, "w") as f:
+                    f.write("[client]\nhost=%s\nuser=%s\npassword=%s\ndatabase=safetravel\ndefault-character-set=utf8mb4\nssl\n" % (s["host"], s["username"], s["password"]))
+
+            def sql(q):
+                return subprocess.check_output(["mariadb", "--defaults-extra-file=" + CNF, "-N", "-B", "-e", q], timeout=5).decode()
+
+            def init_db():
+                for _ in range(60):
+                    try:
+                        load_secret()
+                        sql("CREATE TABLE IF NOT EXISTS checklist (id INT PRIMARY KEY, item VARCHAR(200)) DEFAULT CHARSET=utf8mb4;"
+                            "INSERT IGNORE INTO checklist VALUES (1,'여권 사본과 사진 2장 챙기기'),(2,'여행자 보험 가입'),"
+                            "(3,'목적지 여행경보 단계 확인'),(4,'현지 대사관 연락처 저장'),(5,'가족에게 일정 공유');")
+                        return
+                    except Exception as e:
+                        print("DB 대기 중:", e, flush=True); time.sleep(10)
+
+            cache = {"t": 0, "rows": [], "ok": False}
+            def checklist():
+                if time.time() - cache["t"] > 5:
+                    try:
+                        cache["rows"] = [l.split("\t", 1)[1] for l in sql("SELECT id, item FROM checklist ORDER BY id").splitlines()]
+                        cache["ok"] = True
+                    except Exception:
+                        cache["ok"] = False
+                    cache["t"] = time.time()
+                return cache["rows"], cache["ok"]
+
+            PAGE = """<!doctype html><html lang=ko><meta charset=utf-8><title>SafeTravel</title>
+            <style>body{{font-family:sans-serif;max-width:720px;margin:30px auto;padding:0 16px}} .box{{background:#f2f5fa;border-radius:8px;padding:12px 16px;margin:12px 0}}
+            .em{{background:#c62828;color:#fff;padding:10px 14px;border-radius:8px;display:inline-block;text-decoration:none}}</style>
+            <h1>✈️ SafeTravel</h1><p>해외 여행자를 위한 안전 정보 서비스</p>
+            <a class=em href="/emergency/">🚨 긴급 정보 보기 (재난·대피·긴급 전화)</a>
+            <div class=box><b>응답한 서버</b>: {inst} ({az}) · <b>DB 연결</b>: {db}</div>
+            <h3>여행 전 체크리스트 (DB 에서 읽음)</h3><ul>{items}</ul>
+            <h3>여행지 검색</h3><form action=/search><input name=q placeholder="국가 이름"> <button>검색</button></form>
+            <h3>로그인</h3><form method=post action=/login><input name=user placeholder=아이디> <input name=pw type=password placeholder=비밀번호> <button>로그인</button></form>
+            </html>"""
+
+            class H(BaseHTTPRequestHandler):
+                def send(self, code, body, ctype="text/html; charset=utf-8"):
+                    b = body.encode(); self.send_response(code)
+                    self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b)))
+                    self.send_header("X-Served-By", INSTANCE); self.end_headers(); self.wfile.write(b)
+                def do_GET(self):
+                    u = urllib.parse.urlparse(self.path)
+                    if u.path == "/health":
+                        return self.send(200, "ok\n", "text/plain")
+                    hashlib.pbkdf2_hmac("sha256", b"safetravel", u.path.encode(), 30000)   # 화면을 만드는 데 드는 계산(부하 실험용)
+                    if u.path == "/":
+                        rows, ok = checklist()
+                        return self.send(200, PAGE.format(inst=INSTANCE, az=AZ, db="정상" if ok else "실패",
+                                         items="".join("<li>%s</li>" % html.escape(r) for r in rows)))
+                    if u.path == "/search":
+                        q = urllib.parse.parse_qs(u.query).get("q", [""])[0]
+                        return self.send(200, "<p>검색어: %s</p><p>검색 결과 0건</p><p>응답한 서버: %s</p>" % (html.escape(q), INSTANCE))
+                    self.send(404, "not found\n", "text/plain")
+                def do_POST(self):
+                    n = int(self.headers.get("Content-Length") or 0); self.rfile.read(n)
+                    if self.path.startswith("/login"):
+                        return self.send(401, "로그인 실패: 아이디 또는 비밀번호가 올바르지 않습니다\n", "text/plain; charset=utf-8")
+                    self.send(404, "not found\n", "text/plain")
+                def log_message(self, *a):
+                    pass
+
+            threading.Thread(target=init_db, daemon=True).start()   # DB 준비를 기다리는 동안에도 /health 는 응답
+            ThreadingHTTPServer(("", 80), H).serve_forever()
+            APP
+            cat > /etc/systemd/system/safetravel.service <<'SVC'
+            [Unit]
+            Description=SafeTravel web
+            After=network-online.target
+            [Service]
+            ExecStart=/usr/bin/python3 /opt/safetravel/app.py
+            Restart=always
+            [Install]
+            WantedBy=multi-user.target
+            SVC
+            systemctl daemon-reload
+            systemctl enable --now safetravel
+  WebAsg:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    DependsOn: [AppRoute, AppAssocA, AppAssocB, DbSecretAttach]
+    Properties:
+      AutoScalingGroupName: hannctl-team3-web-asg
+      LaunchTemplate: { LaunchTemplateId: !Ref WebLaunchTemplate, Version: !GetAtt WebLaunchTemplate.LatestVersionNumber }
+      MinSize: '2'
+      MaxSize: '4'
+      DesiredCapacity: '2'
+      VPCZoneIdentifier: [!Ref AppA, !Ref AppB]
+      TargetGroupARNs: [!Ref WebTg]
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 180
+      DefaultInstanceWarmup: 60
+      Tags:
+        - { Key: Name, Value: hannctl-team3-web, PropagateAtLaunch: true }
+  # CPU 평균 40% 를 넘으면 서버를 늘리고, 내려가면 줄인다
+  WebCpuPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref WebAsg
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification: { PredefinedMetricType: ASGAverageCPUUtilization }
+        TargetValue: 40
+
+  # ------------------------------------------------------------------ EKS (긴급 정보 전용)
+  EksClusterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: hannctl-team3-eks-cluster-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: eks.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns: [!Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonEKSClusterPolicy']
+  EksCluster:
+    Type: AWS::EKS::Cluster
+    Properties:
+      Name: hannctl-team3-eks
+      Version: '1.37'
+      RoleArn: !GetAtt EksClusterRole.Arn
+      AccessConfig:
+        AuthenticationMode: API_AND_CONFIG_MAP
+        BootstrapClusterCreatorAdminPermissions: true   # 이 스택을 만든 사람이 kubectl 관리자
+      ResourcesVpcConfig:
+        SubnetIds: [!Ref AppA, !Ref AppB]
+        EndpointPublicAccess: true
+        EndpointPrivateAccess: true
+  NodeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: hannctl-team3-eks-node-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: ec2.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEKSWorkerNodePolicy
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEKS_CNI_Policy
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+  NodeGroup:
+    Type: AWS::EKS::Nodegroup
+    DependsOn: [AppRoute, AppAssocA, AppAssocB, EmergencyTg]   # 지울 때 노드 그룹이 대상 그룹보다 먼저 지워지게
+    Properties:
+      ClusterName: !Ref EksCluster
+      NodegroupName: hannctl-team3-nodes
+      NodeRole: !GetAtt NodeRole.Arn
+      Subnets: [!Ref AppA, !Ref AppB]
+      AmiType: AL2023_x86_64_STANDARD
+      InstanceTypes: [t3.medium]
+      ScalingConfig: { MinSize: 2, DesiredSize: 2, MaxSize: 3 }
+      Labels: { app: safetravel }
+      Tags: { Name: hannctl-team3-node, Project: hannctl, 'hannctl:scenario': team3 }
+  # HPA 가 Pod CPU 사용량을 알 수 있게 해 주는 애드온
+  MetricsServer:
+    Type: AWS::EKS::Addon
+    DependsOn: NodeGroup
+    Properties:
+      ClusterName: !Ref EksCluster
+      AddonName: metrics-server
+      ResolveConflicts: OVERWRITE
+
+Outputs:
+  AlbUrl:
+    Description: Service URL (open in a browser)
+    Value: !Sub http://${Alb.DNSName}
+  ClusterName:
+    Value: !Ref EksCluster
+  NodeGroupName:
+    Value: hannctl-team3-nodes
+  EmergencyTargetGroupArn:
+    Value: !Ref EmergencyTg
+  WebAsgName:
+    Value: !Ref WebAsg
+  WafLogGroup:
+    Value: !Ref WafLogGroup
+  DbSecretName:
+    Value: hannctl-team3-db

@@ -1,3 +1,0 @@
-# SafeTravel Keeper: 첫 화면만 검색 허용. 개인 화면은 각 페이지의 noindex로 막는다
-User-agent: *
-Allow: /
