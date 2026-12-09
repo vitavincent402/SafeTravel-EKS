@@ -516,6 +516,9 @@ Resources:
       ResourceArn: !GetAtt WebAcl.Arn
       LogDestinationConfigs:
         - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:aws-waf-logs-hannctl-team3
+      RedactedFields:                # [3조 추가] 로그인 세션 쿠키·인증 헤더는 로그에 남기지 않는다 (값은 REDACTED 로 기록)
+        - SingleHeader: { Name: cookie }
+        - SingleHeader: { Name: authorization }
 
   # ------------------------------------------------------------------ EC2 웹 서버 (Auto Scaling)
   WebRole:
