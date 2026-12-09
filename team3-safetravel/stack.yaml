@@ -456,9 +456,9 @@ Resources:
                 - ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: CONTAINS, SearchString: /.git, TextTransformations: [{ Priority: 0, Type: URL_DECODE }, { Priority: 1, Type: URL_DECODE }, { Priority: 2, Type: LOWERCASE }] }
                 - ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: STARTS_WITH, SearchString: /phpmyadmin, TextTransformations: [{ Priority: 0, Type: URL_DECODE }, { Priority: 1, Type: URL_DECODE }, { Priority: 2, Type: LOWERCASE }] }
           VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: scanner-paths }
-        - Name: AWS-IpReputation           # [3조 추가] AWS 가 모은 악성 IP 목록. 다른 규칙처럼 WafMode 를 따른다
+        - Name: AWS-IpReputation           # [3조 추가] AWS 가 모은 악성 IP 목록. 오탐이 적어 처음부터 항상 Block (12/09 SOC 가 Count 에서 5건 통과 확인 후 변경)
           Priority: 2
-          OverrideAction: !If [WafBlock, { None: {} }, { Count: {} }]
+          OverrideAction: { None: {} }
           Statement: { ManagedRuleGroupStatement: { VendorName: AWS, Name: AWSManagedRulesAmazonIpReputationList } }
           VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: ip-reputation }
         - Name: AWS-CommonRules            # 일반 웹 공격(XSS, 악성 경로 등)
