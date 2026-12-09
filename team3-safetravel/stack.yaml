@@ -300,17 +300,7 @@ Resources:
   # 모든 쿼리(QUERY)는 부하 측정 때 양이 많아 넣지 않는다.
   # 로그 그룹(/aws/rds/instance/hannctl-team3-db/audit)은 RDS 가 만들게 두고 스택에 넣지 않는다
   # (스택 삭제 뒤 늦게 온 로그로 다시 생기면 다음 날 생성이 실패하므로). 보관 기간은 스택 밖에서 7일로 한 번 설정.
-  DbAuditOptions:
-    Type: AWS::RDS::OptionGroup
-    Properties:
-      EngineName: mariadb
-      MajorEngineVersion: '11.4'
-      OptionGroupDescription: SafeTravel MariaDB audit log
-      OptionConfigurations:
-        - OptionName: MARIADB_AUDIT_PLUGIN
-          OptionSettings:
-            - Name: SERVER_AUDIT_EVENTS
-              Value: CONNECT,QUERY_DDL,QUERY_DCL
+  # 감사 옵션 그룹(hannctl-team3-audit)은 스택 밖에 둔다: 스택 삭제 때 DB 가 지워지기 전에 지우려다 '사용 중'으로 실패해서.
   DbSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
     Properties:
@@ -326,7 +316,7 @@ Resources:
       Engine: mariadb
       EngineVersion: '11.4'
       DBParameterGroupName: !Ref DbParams
-      OptionGroupName: !Ref DbAuditOptions             # [3조 추가] 감사 로그
+      OptionGroupName: hannctl-team3-audit             # [3조 추가] 감사 로그
       EnableCloudwatchLogsExports: [audit]             # [3조 추가] 감사 로그 → CloudWatch Logs
       StorageEncrypted: !If [DbEncrypted, true, false]
       DBInstanceClass: db.t3.micro
