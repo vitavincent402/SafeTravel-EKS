@@ -1,0 +1,23 @@
+# SafeTravel-EKS · 3조 3차 프로젝트
+
+재난으로 접속이 폭주하고 그 틈에 공격이 들어와도 멈추지 않고, 공격은 탐지한 뒤 차단하는 AWS 인프라를 재현하는 저장소입니다.
+
+- 따라하기: [team3-safetravel/GUIDE.md](team3-safetravel/GUIDE.md)
+- 시나리오: [team3-safetravel/SCENARIO.md](team3-safetravel/SCENARIO.md)
+- 구성: WAF + ALB, EC2 Auto Scaling(메인), Amazon EKS(긴급 정보, HPA), RDS MariaDB, Secrets Manager, CloudWatch Logs · CloudFormation(`stack.yaml`)
+
+## 출처
+
+`team3-safetravel` 폴더는 **멘토 저장소 [kimjhtlzk/hannctl_mentoring](https://github.com/kimjhtlzk/hannctl_mentoring/tree/main/team3-safetravel) 의 `team3-safetravel`** (커밋 `ae0f0c0`)을 원본으로 사용합니다. 인프라 템플릿, 스크립트, 가이드, 시나리오, 화면 이미지의 원작자는 멘토님이며, 멘토님 안내에 따라 내려받아 사용했습니다.
+
+| 파일 | 원본 | 3조 변경 |
+|---|---|---|
+| `stack.yaml` | 멘토 저장소 | WAF 규칙 3개(`IOC-BlockList`, `AWS-IpReputation`, `All-RateLimit`), VPC Flow Logs, EKS API 허용 IP 파라미터 추가 — 파일 안 `[3조 추가]` 표시 |
+| `GUIDE.md` | 멘토 저장소 | 내려받기 주소 변경, 6-1단계(IOC 차단), EKS 허용 IP 안내 추가 — 본문 `[3조 추가]`/`[3조 수정]` 표시 |
+| `SCENARIO.md`, `eks-setup.sh`, `cleanup.sh`, `img/` | 멘토 저장소 | 변경 없음 |
+
+원본과의 차이는 이 저장소의 커밋 기록에서 볼 수 있습니다. 첫 커밋은 원본 그대로이고, 두 번째 커밋이 3조 변경분입니다.
+
+## 팀
+
+① 네트워크·보안 손영서, 혜진 · ② 서버·데이터 박유진, 최성림 · ③ 컨테이너 김만수 · ④ SOC 최준일
