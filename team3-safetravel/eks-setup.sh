@@ -98,6 +98,10 @@ spec:
           readinessProbe:
             httpGet: { path: /emergency/healthz, port: 80 }
             periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /emergency/healthz, port: 80 }
+            periodSeconds: 10
+            failureThreshold: 3
           volumeMounts:
             - { name: conf, mountPath: /etc/nginx/conf.d }
             - { name: page, mountPath: /usr/share/nginx/html/emergency }
