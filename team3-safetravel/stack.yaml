@@ -950,6 +950,14 @@ Resources:
       ClusterName: !Ref EksCluster
       AddonName: metrics-server
       ResolveConflicts: OVERWRITE
+  # [3조 추가] 노드 로그를 읽어 커널·네트워크·디스크 문제를 찾아내는 애드온 (노드 자동 복구가 이 신호로 교체)
+  NodeMonitoringAgent:
+    Type: AWS::EKS::Addon
+    DependsOn: NodeGroup
+    Properties:
+      ClusterName: !Ref EksCluster
+      AddonName: eks-node-monitoring-agent
+      ResolveConflicts: OVERWRITE
 
 Outputs:
   AlbUrl:
