@@ -15,6 +15,7 @@ DEPLOY_ROLE = os.environ['DEPLOY_ROLE_ARN']      # CloudFormation 이 생성·�
 TOPIC = os.environ['TOPIC_ARN']
 ADMINS = [a for a in os.environ.get('EKS_ADMIN_ARNS', '').split(',') if a]
 SKIP_PARAM = '/hannctl/team3/auto-delete'
+DOMAIN = os.environ.get('DOMAIN', 'www.travelsafe.click')
 
 cfn = boto3.client('cloudformation', region_name=REGION)
 sns = boto3.client('sns', region_name=REGION)
@@ -43,11 +44,28 @@ def create():
     if st:
         return notify('생성 건너뜀', f'스택이 이미 있습니다 (상태 {st}).')
     body = urllib.request.urlopen(TEMPLATE_URL, timeout=20).read().decode()
-    cfn.create_stack(StackName=STACK, TemplateBody=body, RoleARN=DEPLOY_ROLE,
+    params, https = https_params()
+    cfn.create_stack(StackName=STACK, TemplateBody=body, RoleARN=DEPLOY_ROLE, Parameters=params,
                      Capabilities=['CAPABILITY_NAMED_IAM'],
                      Tags=[{'Key': 'Project', 'Value': 'hannctl'}, {'Key': 'hannctl:scenario', 'Value': 'team3'},
                            {'Key': 'hannctl:auto', 'Value': 'scheduler'}])
-    notify('생성 시작', '스택 생성을 시작했습니다. 약 13분 뒤 "생성 완료" 알림이 갑니다.')
+    notify('생성 시작', f'스택 생성을 시작했습니다({https}). 약 13분 뒤 "생성 완료" 알림이 갑니다.')
+
+
+def https_params():  # create-stack.sh 와 같은 방식: 발급된 인증서와 호스팅 영역이 있으면 HTTPS·도메인 연결을 켠다
+    try:
+        certs = boto3.client('acm', region_name=REGION).list_certificates(CertificateStatuses=['ISSUED'])['CertificateSummaryList']
+        cert = next(c['CertificateArn'] for c in certs if c['DomainName'] == DOMAIN)
+        zones = boto3.client('route53').list_hosted_zones_by_name(DNSName=DOMAIN)['HostedZones']
+        zone = [z['Id'].split('/')[-1] for z in zones if z['Name'] == DOMAIN + '.' and not z['Config']['PrivateZone']]
+        if len(zone) != 1:
+            raise ValueError(f'hosted zones: {len(zone)}')
+        return ([{'ParameterKey': 'CertificateArn', 'ParameterValue': cert},
+                 {'ParameterKey': 'DomainName', 'ParameterValue': DOMAIN},
+                 {'ParameterKey': 'HostedZoneId', 'ParameterValue': zone[0]}], f'HTTPS {DOMAIN}')
+    except Exception as e:
+        print('https off:', e)
+        return [], 'HTTP 만, 인증서·호스팅 영역 없음'
 
 
 def warn():

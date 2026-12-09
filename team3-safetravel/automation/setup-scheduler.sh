@@ -54,6 +54,7 @@ aws iam put-role-policy --role-name $LROLE --policy-name team3-stack-scheduler -
  {\"Effect\":\"Allow\",\"Action\":[\"eks:DescribeNodegroup\",\"eks:CreateAccessEntry\",\"eks:AssociateAccessPolicy\"],\"Resource\":[\"arn:aws:eks:$R:$ACCT:cluster/hannctl-team3-eks\",\"arn:aws:eks:$R:$ACCT:nodegroup/hannctl-team3-eks/*\",\"arn:aws:eks:$R:$ACCT:access-entry/hannctl-team3-eks/*\"]},
  {\"Effect\":\"Allow\",\"Action\":\"autoscaling:DetachLoadBalancerTargetGroups\",\"Resource\":\"*\"},
  {\"Effect\":\"Allow\",\"Action\":\"secretsmanager:DeleteSecret\",\"Resource\":\"arn:aws:secretsmanager:$R:$ACCT:secret:hannctl-team3-db*\"},
+ {\"Effect\":\"Allow\",\"Action\":[\"acm:ListCertificates\",\"route53:ListHostedZonesByName\"],\"Resource\":\"*\"},
  {\"Effect\":\"Allow\",\"Action\":\"sns:Publish\",\"Resource\":\"$TOPIC\"},
  {\"Effect\":\"Allow\",\"Action\":[\"ssm:GetParameter\",\"ssm:PutParameter\"],\"Resource\":\"arn:aws:ssm:$R:$ACCT:parameter$PARAM\"}]}"
 sleep 10   # 새 역할이 퍼질 때까지
