@@ -12,7 +12,7 @@
 
 | 파일 | 원본 | 3조 변경 |
 |---|---|---|
-| `stack.yaml` | 멘토 저장소 | WAF 규칙 5개(`IOC-BlockList`, `AWS-IpReputation`, `AWS-KnownBadInputs`, `AWS-LinuxRules`, `All-RateLimit`), VPC Flow Logs, EKS API 허용 IP 파라미터 추가 — 파일 안 `[3조 추가]` 표시. 서버·데이터: DB 설정·앱 전용 계정·암호화/Multi-AZ 파라미터·HTTPS 옵션·도메인 A 레코드·회원가입/로그인 |
+| `stack.yaml` | 멘토 저장소 | WAF 규칙 6개(`IOC-BlockList`, `Scanner-Paths`, `AWS-IpReputation`, `AWS-KnownBadInputs`, `AWS-LinuxRules`, `All-RateLimit`), Login-RateLimit 에 `/signup` 포함, WAF 로그 쿠키 가림, VPC Flow Logs, EKS API 허용 IP 파라미터 추가 — 파일 안 `[3조 추가]` 표시. 서버·데이터: DB 설정·앱 전용 계정·암호화/Multi-AZ 파라미터·HTTPS 옵션·도메인 A 레코드·회원가입/로그인 |
 | `GUIDE.md` | 멘토 저장소 | 내려받기 주소 변경, 6-1단계(IOC 차단), EKS 허용 IP 안내 추가 — 본문 `[3조 추가]`/`[3조 수정]` 표시. DB 준비 단계, 업데이트 명령, 보강 파라미터 안내 추가 |
 | `SCENARIO.md` | 멘토 저장소 | 서버·데이터 동작 설명 반영 |
 | `cleanup.sh` | 멘토 저장소 | 앱 전용 DB 비밀 삭제 추가 |
