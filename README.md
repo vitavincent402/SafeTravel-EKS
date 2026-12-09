@@ -8,12 +8,15 @@
 
 ## 출처
 
-`team3-safetravel` 폴더는 멘토 저장소 [kimjhtlzk/hannctl_mentoring](https://github.com/kimjhtlzk/hannctl_mentoring/tree/main/team3-safetravel) 의 `team3-safetravel` 을 받아 사용한 것이며, 아래 항목을 추가했습니다.
+`team3-safetravel` 폴더는 **멘토 저장소 [kimjhtlzk/hannctl_mentoring](https://github.com/kimjhtlzk/hannctl_mentoring/tree/main/team3-safetravel) 의 `team3-safetravel`** (커밋 `ae0f0c0`)을 원본으로 사용합니다. 인프라 템플릿, 스크립트, 가이드, 시나리오, 화면 이미지의 원작자는 멘토님이며, 멘토님 안내에 따라 내려받아 사용했습니다.
 
-- WAF 규칙: `IOC-BlockList`(SOC 가 확인한 공격 IP 차단), `AWS-IpReputation`(AWS IP 평판 목록), `All-RateLimit`(봇 대량 요청 관찰, 항상 Count)
-- VPC Flow Logs(거부된 접속만 기록)
-- EKS API 공개 엔드포인트 허용 IP 파라미터 `EksApiAllowedCidrs`
-- GUIDE.md: 내려받기 주소, 6-1단계(IOC 차단), EKS 허용 IP 안내
+| 파일 | 원본 | 3조 변경 |
+|---|---|---|
+| `stack.yaml` | 멘토 저장소 | WAF 규칙 3개(`IOC-BlockList`, `AWS-IpReputation`, `All-RateLimit`), VPC Flow Logs, EKS API 허용 IP 파라미터 추가 — 파일 안 `[3조 추가]` 표시 |
+| `GUIDE.md` | 멘토 저장소 | 내려받기 주소 변경, 6-1단계(IOC 차단), EKS 허용 IP 안내 추가 — 본문 `[3조 추가]`/`[3조 수정]` 표시 |
+| `SCENARIO.md`, `eks-setup.sh`, `cleanup.sh`, `img/` | 멘토 저장소 | 변경 없음 |
+
+원본과의 차이는 이 저장소의 커밋 기록에서 볼 수 있습니다. 첫 커밋은 원본 그대로이고, 두 번째 커밋이 3조 변경분입니다.
 
 ## 팀
 

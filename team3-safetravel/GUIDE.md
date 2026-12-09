@@ -1,5 +1,7 @@
 # SafeTravel 3차 따라하기 가이드 (3조)
 
+> **원본**: 멘토 저장소 [kimjhtlzk/hannctl_mentoring](https://github.com/kimjhtlzk/hannctl_mentoring/tree/main/team3-safetravel) 의 `team3-safetravel/GUIDE.md` (커밋 `ae0f0c0`). 아래 화면을 포함한 가이드 본문은 멘토가 작성했으며, 3조가 추가·수정한 부분에는 **[3조 추가]** 또는 **[3조 수정]** 을 표시했다.
+
 이 문서의 명령을 **위에서부터 순서대로 AWS CloudShell 에 붙여 넣으면** 시나리오 전체를 재현할 수 있다. 무엇을, 왜 하는지는 [SCENARIO.md](SCENARIO.md) 에 있다. 아래 화면은 모두 이 가이드를 그대로 실행하며 찍은 실제 화면이다.
 
 ## 진행 지도
@@ -13,7 +15,7 @@
 | [4](#4단계--재난-발생-접속-폭주와-자동-확장) | 재난 발생: 접속 폭주와 자동 확장 | ② ③ | 8분 |
 | [5](#5단계--공격-재현과-탐지-waf-count) | 공격 재현과 탐지 (WAF Count) | ① ④ | 3분 |
 | [6](#6단계--차단-waf-block) | 차단 (WAF Block) | ① ④ | 4분 |
-| [6-1](#6-1단계--ioc-차단-선택) | IOC 차단: SOC 가 찾은 공격 IP 를 WAF 차단 목록에 추가 (선택) | ① ④ | 2분 |
+| [6-1](#6-1단계--ioc-차단-선택) | [3조 추가] IOC 차단: SOC 가 찾은 공격 IP 를 WAF 차단 목록에 추가 (선택) | ① ④ | 2분 |
 | [7](#7단계--장애-복구) | 장애 복구 (서버 · Pod) | ② ③ | 4분 |
 | [8](#8단계--데이터-보호-확인) | 데이터 보호 확인 | ② | 1분 |
 | [9](#9단계--전체-삭제) | 전체 삭제 | 전원 | 12분 |
@@ -41,6 +43,7 @@
 4. 실습 파일을 내려받는다.
 
 ```bash
+# [3조 수정] 내려받는 주소를 3조 저장소로 변경
 curl -L https://github.com/vitavincent402/SafeTravel-EKS/archive/refs/heads/main.tar.gz | tar xz --strip-components=1 --wildcards '*/team3-safetravel'
 cd team3-safetravel
 ls
@@ -70,7 +73,7 @@ aws cloudformation create-stack --stack-name hannctl-team3 \
   --tags Key=Project,Value=hannctl Key=hannctl:scenario,Value=team3
 ```
 
-> 🔒 **선택: EKS API 허용 IP 지정.** 위 명령 그대로면 EKS API(kubectl) 공개 엔드포인트는 기존처럼 전체 허용(`0.0.0.0/0`)이다. 실행자와 ③ 컨테이너 담당의 CloudShell IP 만 허용하려면, 각자 `curl -s https://checkip.amazonaws.com` 으로 IP 를 확인한 뒤 위 명령에 아래 한 줄을 더해 실행한다. CloudShell IP 가 바뀌면 kubectl 이 막히니, 리허설에서 먼저 확인한다.
+> 🔒 **[3조 추가] 선택: EKS API 허용 IP 지정.** 위 명령 그대로면 EKS API(kubectl) 공개 엔드포인트는 기존처럼 전체 허용(`0.0.0.0/0`)이다. 실행자와 ③ 컨테이너 담당의 CloudShell IP 만 허용하려면, 각자 `curl -s https://checkip.amazonaws.com` 으로 IP 를 확인한 뒤 위 명령에 아래 한 줄을 더해 실행한다. CloudShell IP 가 바뀌면 kubectl 이 막히니, 리허설에서 먼저 확인한다.
 >
 > ```bash
 >   --parameters ParameterKey=EksApiAllowedCidrs,ParameterValue='"실행자IP/32,컨테이너담당IP/32"' \
@@ -316,7 +319,7 @@ waflog 3
 
 ## 6-1단계 · IOC 차단 (선택)
 
-**담당** ① 네트워크·보안(차단), ④ SOC(공격 IP 확인)
+**[3조 추가]** · **담당** ① 네트워크·보안(차단), ④ SOC(공격 IP 확인)
 
 SOC 가 WAF 로그에서 찾은 공격 IP(IOC)를 WAF 의 `IOC-BlockList` 규칙이 참조하는 IP 목록에 넣는다. 그다음부터 그 IP 의 **모든 요청**이 막힌다. 이 목록은 스택을 만들 때 비어 있으므로 5·6단계 결과에는 영향이 없다.
 
@@ -336,7 +339,7 @@ TOKEN=$(aws wafv2 get-ip-set --name hannctl-team3-ioc-block --scope REGIONAL --i
 aws wafv2 update-ip-set --name hannctl-team3-ioc-block --scope REGIONAL --id $ID --lock-token $TOKEN --addresses '[]'
 ```
 
-> 추가된 보안 항목(이 저장소에서 원본에 더한 것): WAF 규칙 `IOC-BlockList`(항상 Block), `AWS-IpReputation`(WafMode 를 따름), `All-RateLimit`(같은 IP 1분 300회 초과 관찰, 항상 Count, 부하 발생기 NAT IP 제외), VPC Flow Logs(거부된 접속만, `/hannctl/team3/vpc-flow-logs`), EKS API 허용 IP 파라미터. SOC 대시보드에는 새 규칙 이름이 나타날 수 있다.
+> **[3조 추가]** 원본에 더한 보안 항목: WAF 규칙 `IOC-BlockList`(항상 Block), `AWS-IpReputation`(WafMode 를 따름), `All-RateLimit`(같은 IP 1분 300회 초과 관찰, 항상 Count, 부하 발생기 NAT IP 제외), VPC Flow Logs(거부된 접속만, `/hannctl/team3/vpc-flow-logs`), EKS API 허용 IP 파라미터. SOC 대시보드에는 새 규칙 이름이 나타날 수 있다.
 
 ---
 
