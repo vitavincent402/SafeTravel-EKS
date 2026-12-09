@@ -1010,6 +1010,8 @@ Outputs:
     Value: hannctl-team3-nodes
   EmergencyTargetGroupArn:
     Value: !Ref EmergencyTg
+  FluentBitRoleArn:   # [3조 추가] eks-setup.sh 가 로그 수집 Pod 에 붙일 역할
+    Value: !GetAtt FluentBitRole.Arn
   WebAsgName:
     Value: !Ref WebAsg
   WafLogGroup:
