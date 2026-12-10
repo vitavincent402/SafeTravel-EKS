@@ -290,6 +290,10 @@ data:
         DB                /var/fluent-bit/state/emergency.db
         Mem_Buf_Limit     5MB
         Refresh_Interval  10
+    [FILTER]
+        Name     grep
+        Match    emergency.*
+        Exclude  log /emergency/healthz
     [OUTPUT]
         Name               cloudwatch_logs
         Match              emergency.*

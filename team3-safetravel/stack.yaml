@@ -1027,8 +1027,8 @@ Resources:
     Properties:
       LaunchTemplateName: hannctl-team3-node
       LaunchTemplateData:
-        # 홉 2: Container Insights 에이전트(컨테이너)가 노드 역할 권한을 받으려면 2가 필요하다
-        MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 2 }
+        # 홉 1: 앱 Pod 가 노드 역할을 빌리지 못하게. Container Insights·aws-node 는 hostNetwork 라 영향 없음
+        MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
         BlockDeviceMappings:
           - DeviceName: /dev/xvda
             Ebs: { Encrypted: !If [EbsEncrypted, true, false], VolumeSize: 20, VolumeType: gp3 }
