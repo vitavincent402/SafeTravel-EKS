@@ -48,7 +48,8 @@ mariadb --defaults-extra-file="$TMP/admin.cnf" safetravel <<SQL
 CREATE TABLE IF NOT EXISTS checklist (id INT PRIMARY KEY, item VARCHAR(200) NOT NULL) DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS users (
   id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL, username VARCHAR(30) NOT NULL UNIQUE,
-  salt VARBINARY(16) NOT NULL, pw_hash VARBINARY(32) NOT NULL) DEFAULT CHARSET=utf8mb4;
+  salt VARBINARY(16) NOT NULL, pw_hash VARBINARY(32) NOT NULL, locked TINYINT NOT NULL DEFAULT 0) DEFAULT CHARSET=utf8mb4;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS locked TINYINT NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash CHAR(64) PRIMARY KEY, user_id INT NOT NULL, expires_at DATETIME NOT NULL);
 CREATE TABLE IF NOT EXISTS user_checklist (
@@ -67,6 +68,7 @@ ALTER USER 'safetravel_app'@'%' IDENTIFIED BY '$APP_PW' REQUIRE $REQ;
 GRANT SELECT ON safetravel.checklist TO 'safetravel_app'@'%';
 GRANT SELECT ON safetravel.travel_alerts TO 'safetravel_app'@'%';
 GRANT SELECT, INSERT ON safetravel.users TO 'safetravel_app'@'%';
+GRANT UPDATE (locked) ON safetravel.users TO 'safetravel_app'@'%';
 GRANT SELECT, INSERT, DELETE ON safetravel.sessions TO 'safetravel_app'@'%';
 GRANT SELECT, INSERT, UPDATE ON safetravel.user_checklist TO 'safetravel_app'@'%';
 SQL

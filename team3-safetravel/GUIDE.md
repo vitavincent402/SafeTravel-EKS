@@ -213,7 +213,7 @@ for i in 1 2 3 4; do curl -s $ALB/emergency/pod; done
 
 지진 소식에 여행자와 가족이 몰리는 상황을 **부하 발생기**로 재현한다. 부하 발생기 Pod 3개가 긴급 정보 화면과 메인 화면에 쉬지 않고 요청을 보낸다.
 
-> **[3조 수정]** 서버·데이터 보강에서 메인 화면의 부하용 계산을 뺐다. EC2 웹 서버의 부하는 **k6** 로 요청 속도를 올려 만든다. **k6 스크립트와 실행 명령은 추후 추가한다.** 아래 명령(기존 부하 발생기)만으로 EC2 웹 서버가 늘어나는지는 **아직 AWS 에서 확인하지 않았다.**
+> **[3조 수정]** `/health` 를 뺀 화면 요청(GET)마다 CPU 를 쓰는 부하용 계산이 있다. k6 는 사용하지 않고 아래 부하 발생기로 부하를 만든다. 이 부하로 EC2 웹 서버가 늘어나는지는 **아직 AWS 에서 확인하지 않았다.**
 
 ```bash
 kubectl -n safetravel scale deploy loadgen --replicas=3
@@ -276,7 +276,7 @@ kubectl -n safetravel scale deploy loadgen --replicas=0
 
 처음 WAF 는 **Count 모드**다. 규칙에 걸린 요청을 기록만 하고 통과시킨다. 콘솔의 **WAF & Shield → Web ACLs**(리전: 서울) **→ hannctl-team3-waf → Rules** 탭을 보면 규칙 3개의 Action 이 모두 count 다.
 
-**[3조 수정]** 3조가 규칙을 추가해 지금은 9개가 보인다. `IOC-BlockList`(항상 Block, 목록이 비어 있음)와 `All-RateLimit`(항상 Count)을 뺀 7개가 Count 다.
+**[3조 수정]** 3조가 규칙을 추가해 지금은 9개가 보인다. `IOC-BlockList`(항상 Block, 목록이 비어 있음), `AWS-IpReputation`(항상 Block), `All-RateLimit`(항상 Count)을 뺀 6개가 Count 다.
 
 ![WAF 규칙 - Count](img/05-waf-rules-count.jpg)
 
@@ -405,7 +405,7 @@ TOKEN=$(aws wafv2 get-ip-set --name hannctl-team3-ioc-block --scope REGIONAL --i
 aws wafv2 update-ip-set --name hannctl-team3-ioc-block --scope REGIONAL --id $ID --lock-token $TOKEN --addresses '[]'
 ```
 
-> **[3조 추가]** 원본에 더한 보안 항목: WAF 규칙 `IOC-BlockList`(항상 Block), `AWS-IpReputation`·`AWS-KnownBadInputs`·`AWS-LinuxRules`(WafMode 를 따름, OWASP Top 10:2025 중 WAF 로 막을 수 있는 항목 보강), `Scanner-Paths`(`/.env`·`/.git`·`/phpmyadmin`, 인코딩 우회 대비, WafMode 를 따름), `Login-RateLimit` 에 `/signup` 포함(봇 대량 가입), `All-RateLimit`(같은 IP 1분 300회 초과 관찰, 항상 Count, 부하 발생기 NAT IP 제외), VPC Flow Logs(거부된 접속만, `/hannctl/team3/vpc-flow-logs`), WAF 로그의 `cookie`·`authorization` 헤더 가림(로그인 세션 값이 로그에 남지 않음), EKS API 허용 IP 파라미터. SOC 대시보드에는 새 규칙 이름이 나타날 수 있다.
+> **[3조 추가]** 원본에 더한 보안 항목: WAF 규칙 `IOC-BlockList`·`AWS-IpReputation`(항상 Block), `AWS-KnownBadInputs`·`AWS-LinuxRules`(WafMode 를 따름, OWASP Top 10:2025 중 WAF 로 막을 수 있는 항목 보강), `Scanner-Paths`(`/.env`·`/.git`·`/phpmyadmin`, 인코딩 우회 대비, WafMode 를 따름), `Login-RateLimit` 에 `/signup` 포함(봇 대량 가입), `All-RateLimit`(같은 IP 1분 300회 초과 관찰, 항상 Count, 부하 발생기 NAT IP 제외), VPC Flow Logs(거부된 접속만, `/hannctl/team3/vpc-flow-logs`), WAF 로그의 `cookie`·`authorization` 헤더 가림(로그인 세션 값이 로그에 남지 않음), EKS API 허용 IP 파라미터. SOC 대시보드에는 새 규칙 이름이 나타날 수 있다.
 
 ---
 
@@ -497,7 +497,7 @@ bash cleanup.sh
 
 ## 보강 항목 켜기 (선택)
 
-**[3조 추가]** 담당 ② 서버·데이터. 기본값은 모두 꺼짐이다.
+**[3조 추가]** 담당 ② 서버·데이터. 아래 네 값의 기본값은 모두 켜짐(`true`)이다. 이미 암호화 없이 만든 스택을 업데이트할 때는 `EnableDbEncryption` 을 `false` 로 유지한다(바꾸면 DB 가 새로 만들어진다).
 
 | 파라미터 | 켜면 | 적용 방법 |
 |---|---|---|

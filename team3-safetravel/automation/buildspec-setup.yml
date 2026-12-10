@@ -1,0 +1,31 @@
+# [3조 추가] 스택 생성 완료 뒤 자동 준비 작업 (CodeBuild 프로젝트 team3-stack-setup)
+# CloudShell 에서 손으로 하던 db-setup.sh(DB 테이블·앱 계정)와 eks-setup.sh(긴급 정보 Pod·ALB 연결)를
+# 저장소 main 의 스크립트 그대로 실행한다. 결과는 SNS 알림으로 보낸다.
+version: 0.2
+env:
+  variables:
+    AWS_REGION: ap-northeast-2
+    AWS_DEFAULT_REGION: ap-northeast-2
+    AWS_PAGER: ""
+phases:
+  install:
+    commands:
+      - dnf install -y -q mariadb105 jq git >/dev/null
+      - curl -sSLo /tmp/ssm.rpm https://s3.amazonaws.com/session-manager-downloads/plugin/latest/linux_64bit/session-manager-plugin.rpm && dnf install -y -q /tmp/ssm.rpm >/dev/null
+      - curl -sSLo /usr/local/bin/kubectl "https://dl.k8s.io/release/$(curl -sSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" && chmod +x /usr/local/bin/kubectl
+  build:
+    commands:
+      - git clone -q --depth 1 https://github.com/vitavincent402/SafeTravel-EKS.git repo
+      - cd repo/team3-safetravel
+      - RESULT=OK
+      - bash db-setup.sh > /tmp/db.log 2>&1 || RESULT=FAIL-DB
+      - tail -20 /tmp/db.log
+      - "curl -s \"$(aws cloudformation describe-stacks --stack-name hannctl-team3 --query \"Stacks[0].Outputs[?OutputKey=='AlbUrl'].OutputValue\" --output text)/\" | grep -q '정상' || RESULT=FAIL-DB"
+      - bash eks-setup.sh > /tmp/eks.log 2>&1 || RESULT="$RESULT/FAIL-EKS"
+      - tail -25 /tmp/eks.log
+      - echo "RESULT=$RESULT"
+      - echo "$RESULT" > /tmp/result
+  post_build:
+    commands:
+      - R=$(cat /tmp/result 2>/dev/null || echo FAIL-BUILD)
+      - "aws sns publish --topic-arn \"$TOPIC_ARN\" --subject \"[team3 스택] 준비 작업 $R\" --message \"DB 준비(db-setup.sh)와 긴급 정보 구성(eks-setup.sh) 결과: $R. OK 가 아니면 CodeBuild 프로젝트 team3-stack-setup 의 로그를 확인하고, CloudShell 에서 해당 스크립트를 한 번 더 실행하세요.\" >/dev/null"

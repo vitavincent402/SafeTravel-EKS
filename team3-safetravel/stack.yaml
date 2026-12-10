@@ -38,22 +38,22 @@ Parameters:
   EnableDbTls:
     Type: String
     AllowedValues: ['false', 'true']
-    Default: 'false'
+    Default: 'true'
     Description: true = DB accepts and the app uses only TLS connections
   EnableDbEncryption:
     Type: String
     AllowedValues: ['false', 'true']
-    Default: 'false'
+    Default: 'true'
     Description: true = RDS storage encryption. Choose at stack creation (cannot be changed by update)
   EnableEbsEncryption:
     Type: String
     AllowedValues: ['false', 'true']
-    Default: 'false'
+    Default: 'true'
     Description: true = web server disk encryption (applies to new servers)
   EnableMultiAz:
     Type: String
     AllowedValues: ['false', 'true']
-    Default: 'false'
+    Default: 'true'
     Description: true = RDS Multi-AZ
 
 Conditions:
@@ -296,6 +296,11 @@ Resources:
       Family: mariadb11.4
       Parameters:
         require_secure_transport: !If [DbTls, '1', '0']
+  # [3조 추가] SOC 연계: MariaDB 감사 로그(접속·DDL·DCL)를 CloudWatch Logs 로 내보낸다.
+  # 모든 쿼리(QUERY)는 부하 측정 때 양이 많아 넣지 않는다.
+  # 로그 그룹(/aws/rds/instance/hannctl-team3-db/audit)은 RDS 가 만들게 두고 스택에 넣지 않는다
+  # (스택 삭제 뒤 늦게 온 로그로 다시 생기면 다음 날 생성이 실패하므로). 보관 기간은 스택 밖에서 7일로 한 번 설정.
+  # 감사 옵션 그룹(hannctl-team3-audit)은 스택 밖에 둔다: 스택 삭제 때 DB 가 지워지기 전에 지우려다 '사용 중'으로 실패해서.
   DbSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
     Properties:
@@ -311,6 +316,8 @@ Resources:
       Engine: mariadb
       EngineVersion: '11.4'
       DBParameterGroupName: !Ref DbParams
+      OptionGroupName: hannctl-team3-audit             # [3조 추가] 감사 로그
+      EnableCloudwatchLogsExports: [audit]             # [3조 추가] 감사 로그 → CloudWatch Logs
       StorageEncrypted: !If [DbEncrypted, true, false]
       DBInstanceClass: db.t3.micro
       AllocatedStorage: '20'
@@ -342,6 +349,11 @@ Resources:
       Type: application
       Subnets: [!Ref PublicA, !Ref PublicB]
       SecurityGroups: [!Ref AlbSg]
+      # [3조 추가] SOC 접속 로그: 스택 밖 S3 버킷(7일 보관)
+      LoadBalancerAttributes:
+        - { Key: access_logs.s3.enabled, Value: 'true' }
+        - { Key: access_logs.s3.bucket, Value: !Sub 'hannctl-team3-alb-logs-${AWS::AccountId}' }
+        - { Key: access_logs.s3.prefix, Value: alb }
   WebTg:
     Type: AWS::ElasticLoadBalancingV2::TargetGroup
     Properties:
@@ -456,9 +468,9 @@ Resources:
                 - ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: CONTAINS, SearchString: /.git, TextTransformations: [{ Priority: 0, Type: URL_DECODE }, { Priority: 1, Type: URL_DECODE }, { Priority: 2, Type: LOWERCASE }] }
                 - ByteMatchStatement: { FieldToMatch: { UriPath: {} }, PositionalConstraint: STARTS_WITH, SearchString: /phpmyadmin, TextTransformations: [{ Priority: 0, Type: URL_DECODE }, { Priority: 1, Type: URL_DECODE }, { Priority: 2, Type: LOWERCASE }] }
           VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: scanner-paths }
-        - Name: AWS-IpReputation           # [3조 추가] AWS 가 모은 악성 IP 목록. 다른 규칙처럼 WafMode 를 따른다
+        - Name: AWS-IpReputation           # [3조 추가] AWS 가 모은 악성 IP 목록. 오탐이 적어 처음부터 항상 Block (12/09 SOC 가 Count 에서 5건 통과 확인 후 변경)
           Priority: 2
-          OverrideAction: !If [WafBlock, { None: {} }, { Count: {} }]
+          OverrideAction: { None: {} }
           Statement: { ManagedRuleGroupStatement: { VendorName: AWS, Name: AWSManagedRulesAmazonIpReputationList } }
           VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: ip-reputation }
         - Name: AWS-CommonRules            # 일반 웹 공격(XSS, 악성 경로 등)
@@ -563,11 +575,17 @@ Resources:
         Statement: [{ Effect: Allow, Principal: { Service: ec2.amazonaws.com }, Action: sts:AssumeRole }]
       ManagedPolicyArns:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore   # SSH 없이 Session Manager 로 접속
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/CloudWatchAgentServerPolicy    # [3조 추가] 에이전트가 지표·로그를 쓴다(쓰기 권한)
       Policies:
         - PolicyName: read-app-db-secret
           PolicyDocument:
             Version: '2012-10-17'
             Statement: [{ Effect: Allow, Action: secretsmanager:GetSecretValue, Resource: !Ref DbAppSecret }]
+        # [3조 추가] 계정 잠금 승인 메시지를 읽고 지운다(보내는 권한은 SOC 역할에만 있다)
+        - PolicyName: read-account-lock-queue
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement: [{ Effect: Allow, Action: [sqs:ReceiveMessage, sqs:DeleteMessage], Resource: !GetAtt AccountLockQueue.Arn }]
   WebProfile:
     Type: AWS::IAM::InstanceProfile
     Properties:
@@ -600,10 +618,11 @@ Resources:
         UserData:
           Fn::Base64: !Sub |
             #!/bin/bash
-            # SafeTravel 웹 서버: 메인 화면, 회원가입, 로그인, 체크리스트 저장, 여행지 안전 정보 검색
+            # SafeTravel 웹 서버
             dnf install -y python3 python3-pip >/dev/null
             pip3 install PyMySQL==1.1.2 >/dev/null
             mkdir -p /opt/safetravel
+            curl -sSf --retry 5 -o /opt/safetravel/rds.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
             cat > /opt/safetravel/app.py <<'APP'
             import hashlib, hmac, html, json, os, re, ssl, subprocess, threading, time, urllib.parse, urllib.request
             from http.cookies import SimpleCookie
@@ -611,63 +630,102 @@ Resources:
             import pymysql
 
             def imds(path):
-                tok = urllib.request.urlopen(urllib.request.Request("http://169.254.169.254/latest/api/token", method="PUT",
-                      headers={"X-aws-ec2-metadata-token-ttl-seconds": "300"}), timeout=2).read().decode()
-                return urllib.request.urlopen(urllib.request.Request("http://169.254.169.254/latest/meta-data/" + path,
-                      headers={"X-aws-ec2-metadata-token": tok}), timeout=2).read().decode()
+              tok = urllib.request.urlopen(urllib.request.Request("http://169.254.169.254/latest/api/token", method="PUT",
+                 headers={"X-aws-ec2-metadata-token-ttl-seconds": "300"}), timeout=2).read().decode()
+              return urllib.request.urlopen(urllib.request.Request("http://169.254.169.254/latest/meta-data/" + path,
+                 headers={"X-aws-ec2-metadata-token": tok}), timeout=2).read().decode()
 
             INSTANCE, AZ = imds("instance-id"), imds("placement/availability-zone")
 
-            # EnableDbTls 가 켜져 있으면 DB 에 암호화(TLS)로 접속한다
-            TLS = ssl.create_default_context()
-            TLS.check_hostname = False
-            TLS.verify_mode = ssl.CERT_NONE
-            DB_TLS = TLS if "${EnableDbTls}" == "true" else None
+            # DB TLS + 인증서 검증
+            DB_TLS = ssl.create_default_context(cafile="/opt/safetravel/rds.pem") if "${EnableDbTls}" == "true" else None
 
-            # 앱 전용 DB 계정의 비밀. 파일로 저장하지 않고 메모리에만 둔다
+            # 앱 DB 계정 비밀은 메모리에만 둔다
             secret = {}
             lock = threading.Lock()
             def app_secret():
-                with lock:
-                    if not secret:
-                        secret.update(json.loads(subprocess.check_output(["aws", "secretsmanager", "get-secret-value", "--region", "${AWS::Region}",
-                                      "--secret-id", "${DbAppSecret}", "--query", "SecretString", "--output", "text"], timeout=10)))
-                    return dict(secret)
+              with lock:
+                if not secret:
+                  secret.update(json.loads(subprocess.check_output(["aws", "secretsmanager", "get-secret-value", "--region", "${AWS::Region}",
+                         "--secret-id", "${DbAppSecret}", "--query", "SecretString", "--output", "text"], timeout=10)))
+                return dict(secret)
 
             def query(q, args=(), many=None):
-                s = app_secret()
-                try:
-                    con = pymysql.connect(host="${Db.Endpoint.Address}", user=s["username"], password=s["password"], database="safetravel",
-                                          charset="utf8mb4", ssl=DB_TLS, autocommit=True, connect_timeout=3, read_timeout=5, write_timeout=5)
-                except pymysql.err.OperationalError:
-                    with lock:
-                        secret.clear()          # 다음 접속 때 비밀을 다시 읽는다
-                    raise
-                with con, con.cursor() as cur:
-                    if many is not None:
-                        cur.executemany(q, many)
-                    else:
-                        cur.execute(q, args)    # 입력값은 항상 매개변수로 넘긴다 (SQL Injection 방지)
-                    return cur.fetchall()
+              s = app_secret()
+              try:
+                con = pymysql.connect(host="${Db.Endpoint.Address}", user=s["username"], password=s["password"], database="safetravel",
+                           charset="utf8mb4", ssl=DB_TLS, autocommit=True, connect_timeout=3, read_timeout=5, write_timeout=5)
+              except pymysql.err.OperationalError:
+                with lock:
+                  secret.clear()
+                raise
+              with con, con.cursor() as cur:
+                if many is not None:
+                  cur.executemany(q, many)
+                else:
+                  cur.execute(q, args)    # 입력값은 매개변수로 (SQL Injection 방지)
+                return cur.fetchall()
 
             cache = {"t": 0, "rows": [], "ok": False}
             def checklist():
-                if time.time() - cache["t"] > 5:
-                    try:
-                        cache["rows"] = query("SELECT id, item FROM checklist ORDER BY id")
-                        cache["ok"] = True
-                    except Exception as e:
-                        print("DB 오류:", e, flush=True)
-                        cache["ok"] = False
-                    cache["t"] = time.time()
-                return cache["rows"], cache["ok"]
+              if time.time() - cache["t"] > 5:
+                try:
+                  cache["rows"] = query("SELECT id, item FROM checklist ORDER BY id")
+                  cache["ok"] = True
+                except Exception as e:
+                  print("DB 오류:", e, flush=True)
+                  cache["ok"] = False
+                cache["t"] = time.time()
+              return cache["rows"], cache["ok"]
 
-            # ---- 비밀번호와 로그인 상태 (웹 서버가 여러 대라 로그인 상태도 DB 에 둔다)
+            # 로그인 상태는 DB 에 둔다(웹 서버 여러 대)
             def pw_hash(pw, salt):
-                return hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 600000)
+              return hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 600000)
+
+            SOC_ACTIVITY = os.environ.get("SOC_ACTIVITY_LOG", "on") != "off"   # off: 활동 로그만 끈다(부하 시험)
+
+            def soc_log(kind, ip, **kw):          # SOC 한 줄 로그(비밀번호·검색어 제외)
+              if kind == "soc_activity" and not SOC_ACTIVITY:
+                return
+              print(json.dumps({kind: dict(ip=ip, **kw)}, ensure_ascii=False), flush=True)
+
+            # SOC 계정 잠금 승인: 5분에 5번 실패하면 요청 로그, SOC 승인 메시지(SQS)로 잠금·해제
+            Q, EXEMPT, fails = "${AccountLockQueue}", set(os.environ.get("LOCK_EXEMPT", "admin,demosoc01").split(",")), {}
+            lock_log = lambda kind, **kw: print(json.dumps({kind: kw}, ensure_ascii=False), flush=True)
+            def note_fail(uid, name):
+              now = time.time()
+              fails[uid] = hit = [t for t in fails.get(uid, []) if now - t < 300] + [now]
+              if len(hit) >= 5 and name not in EXEMPT:
+                fails.pop(uid)
+                lock_log("soc_lock_request", request_id="%s-%d-%d" % (INSTANCE, uid, now), user_id=uid, username=name, reason="login_fail_5_in_300s", node="web")
+
+            def apply_lock(m):
+              a, uid = m.get("action"), m.get("user_id")
+              rows = query("SELECT username FROM users WHERE id = %s", (uid,)) if isinstance(uid, int) else ()
+              res = "not_found"
+              if a in ("lock", "unlock") and rows:
+                res = "refused_admin" if a == "lock" and rows[0][0] in EXEMPT else a + "ed"
+                if res != "refused_admin":
+                  query("UPDATE users SET locked = %s WHERE id = %s", (int(a == "lock"), uid))
+                  a == "lock" and query("DELETE FROM sessions WHERE user_id = %s", (uid,))
+              lock_log("soc_lock_result", request_id=str(m.get("request_id"))[:64], result=res)
+
+            def lock_worker():
+              sqs = ["aws", "sqs", "--region", "${AWS::Region}"]
+              while True:
+                try:
+                  out = subprocess.check_output(sqs + ["receive-message", "--queue-url", Q, "--max-number-of-messages", "10", "--wait-time-seconds", "20"], timeout=40)
+                  for m in json.loads(out or b"{}").get("Messages", []):
+                    try:
+                      apply_lock(json.loads(m["Body"]))
+                    except (ValueError, AttributeError):
+                      pass
+                    subprocess.check_call(sqs + ["delete-message", "--queue-url", Q, "--receipt-handle", m["ReceiptHandle"]], timeout=10)
+                except Exception as e:
+                  print("잠금 큐 오류:", e, flush=True); time.sleep(10)
 
             def token_hash(token):
-                return hashlib.sha256(token.encode()).hexdigest()
+              return hashlib.sha256(token.encode()).hexdigest()
 
             PAGE = """<!doctype html><html lang=ko><meta charset=utf-8><title>SafeTravel</title>
             <style>body{{font-family:sans-serif;max-width:720px;margin:30px auto;padding:0 16px}} .box{{background:#f2f5fa;border-radius:8px;padding:12px 16px;margin:12px 0}}
@@ -687,152 +745,169 @@ Resources:
             <button>가입</button></form><p><a href=/>← 메인으로</a></p>"""
 
             class H(BaseHTTPRequestHandler):
-                timeout = 10
+              timeout = 10
 
-                def send(self, code, body, headers=()):
-                    b = PAGE.format(body=body).encode()
-                    self.reply(code, b, "text/html; charset=utf-8", headers)
+              def send(self, code, body, headers=()):
+                b = PAGE.format(body=body).encode()
+                self.reply(code, b, "text/html; charset=utf-8", headers)
 
-                def reply(self, code, b, ctype, headers=()):
-                    self.send_response(code)
-                    self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b)))
-                    self.send_header("X-Served-By", INSTANCE)
-                    for k, v in headers:
-                        self.send_header(k, v)
-                    self.end_headers(); self.wfile.write(b)
+              def reply(self, code, b, ctype, headers=()):
+                self.send_response(code)
+                self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b)))
+                self.send_header("X-Served-By", INSTANCE)
+                for k, v in headers:
+                  self.send_header(k, v)
+                self.end_headers(); self.wfile.write(b)
 
-                def redirect(self, to, headers=()):
-                    self.reply(303, b"", "text/plain", [("Location", to)] + list(headers))
+              def redirect(self, to, headers=()):
+                self.reply(303, b"", "text/plain", [("Location", to)] + list(headers))
 
-                def token(self):
-                    try:
-                        c = SimpleCookie(self.headers.get("Cookie", ""))
-                        return c["sid"].value if "sid" in c else ""
-                    except Exception:
-                        return ""
+              def token(self):
+                try:
+                  c = SimpleCookie(self.headers.get("Cookie", ""))
+                  return c["sid"].value if "sid" in c else ""
+                except Exception:
+                  return ""
 
-                def user(self):
-                    t = self.token()
-                    if not t:
-                        return None
-                    rows = query("SELECT u.id, u.name FROM sessions s JOIN users u ON u.id = s.user_id "
-                                 "WHERE s.token_hash = %s AND s.expires_at > NOW()", (token_hash(t),))
-                    return rows[0] if rows else None
+              def user(self):
+                t = self.token()
+                if not t:
+                  return None
+                rows = query("SELECT u.id, u.name FROM sessions s JOIN users u ON u.id = s.user_id "
+                      "WHERE s.token_hash = %s AND s.expires_at > NOW() AND u.locked = 0", (token_hash(t),))
+                return rows[0] if rows else None
 
-                def cookie(self, value, age):
-                    c = "sid=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax" % (value, age)
-                    if self.headers.get("X-Forwarded-Proto") == "https":
-                        c += "; Secure"
-                    return [("Set-Cookie", c)]
+              def client_ip(self):
+                # X-Forwarded-For 의 마지막 값(ALB 가 붙인 값)만 믿는다
+                return (self.headers.get("X-Forwarded-For", "").split(",")[-1].strip() or self.client_address[0])
 
-                def main_page(self):
-                    rows, ok = checklist()
-                    body = "<div class=box><b>응답한 서버</b>: %s (%s) · <b>DB 연결</b>: %s</div>" % (INSTANCE, AZ, "정상" if ok else "실패")
-                    try:
-                        me = self.user()
-                        done = {r[0] for r in query("SELECT item_id FROM user_checklist WHERE user_id = %s AND checked = 1", (me[0],))} if me else set()
-                    except Exception:
-                        me, done = None, set()
-                    if me:
-                        boxes = "".join("<p><label><input type=checkbox name=item value=%d%s> %s</label></p>"
-                                        % (i, " checked" if i in done else "", html.escape(t)) for i, t in rows)
-                        body += "<h3>여행 전 체크리스트 (DB 에서 읽음)</h3><form method=post action=/checklist>%s<button>저장</button></form>" % boxes
-                        body += "<h3>여행지 안전 정보</h3><form action=/search><input name=q placeholder=\"국가 이름\" maxlength=50> <button>검색</button></form>"
-                        body += "<h3>%s님</h3><form method=post action=/logout><button>로그아웃</button></form>" % html.escape(me[1])
-                    else:
-                        body += "<p>로그인하면 여행 전 체크리스트와 여행지 안전 정보를 이용할 수 있습니다.</p>" + LOGIN
-                    self.send(200, body, [("Cache-Control", "no-store")])
+              def cookie(self, value, age):
+                c = "sid=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax" % (value, age)
+                if self.headers.get("X-Forwarded-Proto") == "https":
+                  c += "; Secure"
+                return [("Set-Cookie", c)]
 
-                def do_GET(self):
-                    u = urllib.parse.urlparse(self.path)
-                    if u.path == "/health":
-                        return self.reply(200, b"ok\n", "text/plain")
-                    if u.path == "/":
-                        return self.main_page()
-                    if u.path == "/signup":
-                        return self.send(200, SIGNUP.format(msg=""))
-                    if u.path == "/search":
-                        q = urllib.parse.parse_qs(u.query).get("q", [""])[0].strip()[:50]
-                        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-                        try:
-                            if not self.user():          # 검색은 로그인한 사용자만
-                                return self.send(401, "<p>로그인이 필요합니다.</p>" + LOGIN)
-                            rows = query("SELECT country, level, guide FROM travel_alerts WHERE country LIKE %s ORDER BY country LIMIT 20", (like,)) if q else ()
-                        except Exception:
-                            return self.send(503, "<p>지금은 검색할 수 없습니다.</p>")
-                        found = "".join("<li><b>%s</b>: %d단계 · %s</li>" % (html.escape(c), lv, html.escape(g)) for c, lv, g in rows)
-                        return self.send(200, "<p>검색어: %s</p><p>검색 결과 %d건</p><ul>%s</ul><p>응답한 서버: %s</p><p><a href=/>← 메인으로</a></p>"
-                                         % (html.escape(q), len(rows), found, INSTANCE))
-                    self.reply(404, b"not found\n", "text/plain")
+              def main_page(self):
+                rows, ok = checklist()
+                body = "<div class=box><b>응답한 서버</b>: %s (%s) · <b>DB 연결</b>: %s</div>" % (INSTANCE, AZ, "정상" if ok else "실패")
+                try:
+                  me = self.user()
+                  done = {r[0] for r in query("SELECT item_id FROM user_checklist WHERE user_id = %s AND checked = 1", (me[0],))} if me else set()
+                except Exception:
+                  me, done = None, set()
+                if me:
+                  boxes = "".join("<p><label><input type=checkbox name=item value=%d%s> %s</label></p>"
+                          % (i, " checked" if i in done else "", html.escape(t)) for i, t in rows)
+                  body += "<h3>여행 전 체크리스트 (DB 에서 읽음)</h3><form method=post action=/checklist>%s<button>저장</button></form>" % boxes
+                  body += "<h3>여행지 안전 정보</h3><form action=/search><input name=q placeholder=\"국가 이름\" maxlength=50> <button>검색</button></form>"
+                  body += "<h3>%s님</h3><form method=post action=/logout><button>로그아웃</button></form>" % html.escape(me[1])
+                else:
+                  body += "<p>로그인하면 여행 전 체크리스트와 여행지 안전 정보를 이용할 수 있습니다.</p>" + LOGIN
+                self.send(200, body, [("Cache-Control", "no-store")])
 
-                def do_POST(self):
-                    try:
-                        n = int(self.headers.get("Content-Length") or 0)
-                    except ValueError:
-                        n = -1
-                    if not 0 <= n <= 4096:
-                        return self.reply(413, b"too large\n", "text/plain")
-                    form = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace"))
-                    get = lambda k: form.get(k, [""])[0]
-                    path = urllib.parse.urlparse(self.path).path
-                    try:
-                        if path == "/signup":
-                            return self.signup(get("name").strip(), get("user"), get("pw"), get("pw2"))
-                        if path == "/login":
-                            return self.login(get("user"), get("pw"))
-                        if path == "/logout":
-                            if self.token():
-                                query("DELETE FROM sessions WHERE token_hash = %s", (token_hash(self.token()),))
-                            return self.redirect("/", self.cookie("", 0))
-                        if path == "/checklist":
-                            return self.save(form.get("item", []))
-                    except Exception as e:
-                        print("DB 오류:", e, flush=True)
-                        return self.send(503, "<p>지금은 처리할 수 없습니다. 잠시 후 다시 시도하세요.</p>")
-                    self.reply(404, b"not found\n", "text/plain")
-
-                def signup(self, name, user, pw, pw2):
-                    msg = ""
-                    if not 1 <= len(name) <= 50:
-                        msg = "이름을 1~50자로 입력하세요."
-                    elif not re.fullmatch(r"[A-Za-z0-9]{4,30}", user):
-                        msg = "아이디는 영문·숫자 4~30자입니다."
-                    elif not 8 <= len(pw) <= 100:
-                        msg = "비밀번호는 8~100자입니다."
-                    elif pw != pw2:
-                        msg = "비밀번호 확인이 일치하지 않습니다."
-                    else:
-                        salt = os.urandom(16)
-                        try:
-                            query("INSERT INTO users (name, username, salt, pw_hash) VALUES (%s, %s, %s, %s)", (name, user, salt, pw_hash(pw, salt)))
-                            return self.send(200, "<p>가입했습니다. 로그인하세요.</p>" + LOGIN)
-                        except pymysql.err.IntegrityError:
-                            msg = "사용 중인 아이디입니다."
-                    self.send(400, SIGNUP.format(msg=msg))
-
-                def login(self, user, pw):
-                    rows = query("SELECT id, salt, pw_hash FROM users WHERE username = %s", (user[:30],))
-                    uid, salt, saved = rows[0] if rows else (None, b"0" * 16, b"")
-                    if not hmac.compare_digest(pw_hash(pw[:100], salt), saved) or uid is None:
-                        return self.send(401, "<p>로그인 실패: 아이디 또는 비밀번호가 올바르지 않습니다</p>" + LOGIN)
-                    token = os.urandom(32).hex()
-                    query("DELETE FROM sessions WHERE user_id = %s AND expires_at <= NOW()", (uid,))
-                    query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (%s, %s, NOW() + INTERVAL 1 HOUR)", (token_hash(token), uid))
-                    self.redirect("/", self.cookie(token, 3600))
-
-                def save(self, items):
+              def do_GET(self):
+                u = urllib.parse.urlparse(self.path)
+                if u.path == "/health":
+                  return self.reply(200, b"ok\n", "text/plain")
+                hashlib.pbkdf2_hmac("sha256", b"safetravel", u.path.encode(), 30000)   # 화면을 만드는 데 드는 계산(부하 실험용)
+                if u.path == "/":
+                  return self.main_page()
+                if u.path == "/signup":
+                  return self.send(200, SIGNUP.format(msg=""))
+                if u.path == "/search":
+                  q = urllib.parse.parse_qs(u.query).get("q", [""])[0].strip()[:50]
+                  like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                  try:
                     me = self.user()
-                    if not me:
-                        return self.send(401, "<p>로그인이 필요합니다.</p>" + LOGIN)
-                    picked = {int(i) for i in items if i.isdecimal()}
-                    ids = [r[0] for r in query("SELECT id FROM checklist")]
-                    query("INSERT INTO user_checklist (user_id, item_id, checked) VALUES (%s, %s, %s) "
-                          "ON DUPLICATE KEY UPDATE checked = VALUES(checked)", many=[(me[0], i, int(i in picked)) for i in ids])
-                    self.redirect("/")
+                    if not me:                   # 로그인 필요
+                      return self.send(401, "<p>로그인이 필요합니다.</p>" + LOGIN)
+                    rows = query("SELECT country, level, guide FROM travel_alerts WHERE country LIKE %s ORDER BY country LIMIT 20", (like,)) if q else ()
+                  except Exception:
+                    return self.send(503, "<p>지금은 검색할 수 없습니다.</p>")
+                  soc_log("soc_activity", self.client_ip(), action="travel_search", username="u%d" % me[0])
+                  found = "".join("<li><b>%s</b>: %d단계 · %s</li>" % (html.escape(c), lv, html.escape(g)) for c, lv, g in rows)
+                  return self.send(200, "<p>검색어: %s</p><p>검색 결과 %d건</p><ul>%s</ul><p>응답한 서버: %s</p><p><a href=/>← 메인으로</a></p>"
+                          % (html.escape(q), len(rows), found, INSTANCE))
+                self.reply(404, b"not found\n", "text/plain")
 
-                def log_message(self, *a):
-                    pass
+              def do_POST(self):
+                try:
+                  n = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                  n = -1
+                if not 0 <= n <= 4096:
+                  return self.reply(413, b"too large\n", "text/plain")
+                form = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace"))
+                get = lambda k: form.get(k, [""])[0]
+                path = urllib.parse.urlparse(self.path).path
+                try:
+                  if path == "/signup":
+                    return self.signup(get("name").strip(), get("user"), get("pw"), get("pw2"))
+                  if path == "/login":
+                    return self.login(get("user"), get("pw"))
+                  if path == "/logout":
+                    if self.token():
+                      query("DELETE FROM sessions WHERE token_hash = %s", (token_hash(self.token()),))
+                    return self.redirect("/", self.cookie("", 0))
+                  if path == "/checklist":
+                    return self.save(form.get("item", []))
+                except Exception as e:
+                  print("DB 오류:", e, flush=True)
+                  return self.send(503, "<p>지금은 처리할 수 없습니다. 잠시 후 다시 시도하세요.</p>")
+                self.reply(404, b"not found\n", "text/plain")
 
+              def signup(self, name, user, pw, pw2):
+                msg = ""
+                if not 1 <= len(name) <= 50:
+                  msg = "이름을 1~50자로 입력하세요."
+                elif not re.fullmatch(r"[A-Za-z0-9]{4,30}", user):
+                  msg = "아이디는 영문·숫자 4~30자입니다."
+                elif not 8 <= len(pw) <= 100:
+                  msg = "비밀번호는 8~100자입니다."
+                elif pw != pw2:
+                  msg = "비밀번호 확인이 일치하지 않습니다."
+                else:
+                  salt = os.urandom(16)
+                  try:
+                    query("INSERT INTO users (name, username, salt, pw_hash) VALUES (%s, %s, %s, %s)", (name, user, salt, pw_hash(pw, salt)))
+                    soc_log("soc_signup", self.client_ip(), username=user[:30], success=True)
+                    return self.send(200, "<p>가입했습니다. 로그인하세요.</p>" + LOGIN)
+                  except pymysql.err.IntegrityError:
+                    msg = "사용 중인 아이디입니다."
+                soc_log("soc_signup", self.client_ip(), username=user[:30], success=False)
+                self.send(400, SIGNUP.format(msg=msg))
+
+              def login(self, user, pw):
+                rows = query("SELECT id, salt, pw_hash, locked FROM users WHERE username = %s", (user[:30],))
+                uid, salt, saved, locked = rows[0] if rows else (None, b"0" * 16, b"", 0)
+                if not hmac.compare_digest(pw_hash(pw[:100], salt), saved) or uid is None or locked:
+                  # 없는 아이디는 해시 앞 8자리만 남긴다
+                  shown = user[:30] if uid is not None else "unknown-" + hashlib.sha256(user[:30].encode()).hexdigest()[:8]
+                  soc_log("soc_login", self.client_ip(), username=shown, success=False, **({} if uid is None else {"user_id": uid}))
+                  if uid is not None and not locked:
+                    note_fail(uid, shown)
+                  return self.send(401, "<p>로그인 실패: 아이디 또는 비밀번호가 올바르지 않습니다</p>" + LOGIN)
+                token = os.urandom(32).hex()
+                query("DELETE FROM sessions WHERE user_id = %s AND expires_at <= NOW()", (uid,))
+                query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (%s, %s, NOW() + INTERVAL 1 HOUR)", (token_hash(token), uid))
+                soc_log("soc_login", self.client_ip(), username=user[:30], user_id=uid, success=True)
+                self.redirect("/", self.cookie(token, 3600))
+
+              def save(self, items):
+                me = self.user()
+                if not me:
+                  return self.send(401, "<p>로그인이 필요합니다.</p>" + LOGIN)
+                picked = {int(i) for i in items if i.isdecimal()}
+                ids = [r[0] for r in query("SELECT id FROM checklist")]
+                query("INSERT INTO user_checklist (user_id, item_id, checked) VALUES (%s, %s, %s) "
+                   "ON DUPLICATE KEY UPDATE checked = VALUES(checked)", many=[(me[0], i, int(i in picked)) for i in ids])
+                soc_log("soc_activity", self.client_ip(), action="checklist_saved", username="u%d" % me[0])
+                self.redirect("/")
+
+              def log_message(self, *a):
+                pass
+
+            threading.Thread(target=lock_worker, daemon=True).start()
             ThreadingHTTPServer(("", 80), H).serve_forever()
             APP
             cat > /etc/systemd/system/safetravel.service <<'SVC'
@@ -840,13 +915,41 @@ Resources:
             Description=SafeTravel web
             After=network-online.target
             [Service]
+            EnvironmentFile=-/etc/default/safetravel
+            ExecStartPre=/bin/mkdir -p /var/log/safetravel
             ExecStart=/usr/bin/python3 /opt/safetravel/app.py
+            StandardOutput=append:/var/log/safetravel/app.log
+            StandardError=append:/var/log/safetravel/app.log
             Restart=always
             [Install]
             WantedBy=multi-user.target
             SVC
+            # 로그 폴더가 없으면 StandardOutput=append: 때문에 서비스가 시작되지 않는다(지우지 말 것)
+            mkdir -p /var/log/safetravel
             systemctl daemon-reload
             systemctl enable --now safetravel
+
+            # SOC 연계: 앱 시작 뒤 CloudWatch 에이전트 설치. 지표(CWAgent)와 app.log 를 /hannctl/team3/web-app(3일)으로 보낸다
+            cat > /etc/logrotate.d/safetravel <<'ROT'
+            /var/log/safetravel/app.log {
+                daily
+                rotate 3
+                size 50M
+                missingok
+                notifempty
+                copytruncate
+                compress
+            }
+            ROT
+            dnf install -y amazon-cloudwatch-agent
+            cat > /opt/aws/amazon-cloudwatch-agent/etc/soc.json <<'JSON'
+            {"agent": {"metrics_collection_interval": 60},
+             "metrics": {"namespace": "CWAgent", "append_dimensions": {"InstanceId": "${!aws:InstanceId}"},
+              "metrics_collected": {"mem": {"measurement": ["mem_used_percent"]}, "disk": {"measurement": ["disk_used_percent"], "resources": ["/"]}}},
+             "logs": {"logs_collected": {"files": {"collect_list": [{"file_path": "/var/log/safetravel/app.log",
+              "log_group_name": "/hannctl/team3/web-app", "log_stream_name": "{instance_id}", "retention_in_days": 3}]}}}}
+            JSON
+            /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -c file:/opt/aws/amazon-cloudwatch-agent/etc/soc.json -s
   WebAsg:
     Type: AWS::AutoScaling::AutoScalingGroup
     DependsOn: [AppRoute, AppAssocA, AppAssocB]
@@ -896,6 +999,12 @@ Resources:
         EndpointPublicAccess: true
         EndpointPrivateAccess: true
         PublicAccessCidrs: !Ref EksApiAllowedCidrs   # [3조 추가] 기본 0.0.0.0/0, 스택 만들 때 각자 CloudShell IP 로 좁힌다
+      # [3조 추가] SOC 연계: 제어부 audit 로그만 /aws/eks/hannctl-team3-eks/cluster 로 보낸다.
+      # 로그 그룹은 EKS 가 만들게 두고 스택에 넣지 않는다(DB 감사 로그와 같은 이유)
+      Logging:
+        ClusterLogging:
+          EnabledTypes:
+            - Type: audit
   NodeRole:
     Type: AWS::IAM::Role
     Properties:
@@ -908,13 +1017,15 @@ Resources:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEKS_CNI_Policy
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/CloudWatchAgentServerPolicy   # [3조 추가] Container Insights 에이전트가 노드 역할로 지표·로그를 보낸다
   # [3조 추가] EKS 노드 시작 템플릿: 디스크 암호화(웹 서버와 같은 EnableEbsEncryption 스위치), IMDSv2
   NodeLaunchTemplate:
     Type: AWS::EC2::LaunchTemplate
     Properties:
       LaunchTemplateName: hannctl-team3-node
       LaunchTemplateData:
-        MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
+        # 홉 2: Container Insights 에이전트(컨테이너)가 노드 역할 권한을 받으려면 2가 필요하다
+        MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 2 }
         BlockDeviceMappings:
           - DeviceName: /dev/xvda
             Ebs: { Encrypted: !If [EbsEncrypted, true, false], VolumeSize: 20, VolumeType: gp3 }
@@ -994,6 +1105,43 @@ Resources:
       ClusterName: !Ref EksCluster
       AddonName: eks-node-monitoring-agent
       ResolveConflicts: OVERWRITE
+  # [3조 추가] SOC 연계: Container Insights. 노드·파드 CPU/메모리 성능 로그를
+  # /aws/containerinsights/hannctl-team3-eks/performance 로 보낸다(요금 발생, 크레딧 적용).
+  # 로그 그룹은 에이전트가 만들게 두고 스택에 넣지 않는다(DB 감사 로그와 같은 이유). 보관 7일은 스택 밖에서 한 번 설정.
+  ContainerInsights:
+    Type: AWS::EKS::Addon
+    DependsOn: [NodeGroup, MetricsServer]
+    Properties:
+      ClusterName: !Ref EksCluster
+      AddonName: amazon-cloudwatch-observability
+      ResolveConflicts: OVERWRITE
+      # SOC 는 performance 로그만 읽는다. 컨테이너 로그(application·dataplane·host)는 양이 많아 요금이 커지므로 끈다
+      ConfigurationValues: '{"containerLogs":{"enabled":false}}'
+  # [3조 추가] SOC 연계: 계정 잠금 승인 메시지 큐(FIFO). 이름을 고정해서 스택을 매일 다시 만들어도 URL·ARN 이 같다.
+  # SOC 서버 역할 하나에게만 SendMessage 를 허용한다(세션 이름 조건 없음). 앱이 읽는 기능은 앱 팀 구현 뒤에 웹 역할 권한을 추가한다.
+  AccountLockQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: hannctl-team3-account-lock.fifo
+      FifoQueue: true
+      ContentBasedDeduplication: true
+      MessageRetentionPeriod: 86400
+      SqsManagedSseEnabled: true
+      Tags:
+        - { Key: Project, Value: hannctl }
+        - { Key: 'hannctl:scenario', Value: team3 }
+  AccountLockQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref AccountLockQueue]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: SocServerSendOnly
+            Effect: Allow
+            Principal: { AWS: 'arn:aws:iam::251376346232:role/soc-ec2-20261016023922222700000002' }
+            Action: sqs:SendMessage
+            Resource: !GetAtt AccountLockQueue.Arn
 
 Outputs:
   AlbUrl:
@@ -1008,6 +1156,10 @@ Outputs:
     Value: !Ref EksCluster
   NodeGroupName:
     Value: hannctl-team3-nodes
+  AccountLockQueueUrl:
+    Value: !Ref AccountLockQueue
+  AccountLockQueueArn:
+    Value: !GetAtt AccountLockQueue.Arn
   EmergencyTargetGroupArn:
     Value: !Ref EmergencyTg
   FluentBitRoleArn:   # [3조 추가] eks-setup.sh 가 로그 수집 Pod 에 붙일 역할
