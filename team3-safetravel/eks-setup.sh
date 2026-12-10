@@ -269,6 +269,41 @@ metadata:
   namespace: logging
   annotations:
     eks.amazonaws.com/role-arn: __FLUENTBIT_ROLE__
+---
+# [3조 추가] 로그 수집기 설정: 긴급 정보 nginx 로그 파일을 읽어서 CloudWatch 로 보낸다
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fluent-bit-config
+  namespace: logging
+data:
+  fluent-bit.conf: |
+    [SERVICE]
+        Flush         5
+        Log_Level     info
+        Parsers_File  /config/parsers.conf
+    [INPUT]
+        Name              tail
+        Tag               emergency.*
+        Path              /var/log/containers/emergency-*_safetravel_nginx-*.log
+        Parser            cri
+        DB                /var/fluent-bit/state/emergency.db
+        Mem_Buf_Limit     5MB
+        Refresh_Interval  10
+    [OUTPUT]
+        Name               cloudwatch_logs
+        Match              emergency.*
+        region             ap-northeast-2
+        log_group_name     /hannctl/team3/eks-emergency
+        log_stream_prefix  eks-
+        auto_create_group  false
+  parsers.conf: |
+    [PARSER]
+        Name         cri
+        Format       regex
+        Regex        ^(?<time>[^ ]+) (?<stream>stdout|stderr) (?<logtag>[^ ]*) (?<log>.*)$
+        Time_Key     time
+        Time_Format  %Y-%m-%dT%H:%M:%S.%L%z
 YAML
 
 # ----------------------------------------------------------------------------
