@@ -3,13 +3,7 @@ Description: >-
   hannctl team3 SafeTravel - disaster traffic surge and attack response
   (VPC, ALB + WAF, EC2 Auto Scaling, RDS MariaDB, Secrets Manager, EKS node group)
 
-# 원본: 멘토 저장소 kimjhtlzk/hannctl_mentoring 의 team3-safetravel/stack.yaml (커밋 ae0f0c0)
-#       https://github.com/kimjhtlzk/hannctl_mentoring/tree/main/team3-safetravel
-# 3조가 추가한 부분에는 [3조 추가] 표시를 붙였다.
-# 서버·데이터 담당 변경(DB 설정·앱 계정·EBS·HTTPS 옵션·웹 앱)은 PR 의 변경 내용에서 확인한다.
 
-# 이 파일 하나로 AWS 인프라 전체를 만든다.
-# EKS 내부(Deployment, Service, HPA)는 eks-setup.sh 가 만든다.
 
 Parameters:
   WafMode:
@@ -67,7 +61,6 @@ Conditions:
   DnsRecord: !And [!Condition RedirectHttp, !Not [!Equals [!Ref HostedZoneId, '']]]
 
 Resources:
-  # ------------------------------------------------------------------ 네트워크
   Vpc:
     Type: AWS::EC2::VPC
     Properties:
@@ -84,7 +77,6 @@ Resources:
     Type: AWS::EC2::VPCGatewayAttachment
     Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref Igw }
 
-  # 공개 서브넷: ALB, NAT 게이트웨이
   PublicA:
     Type: AWS::EC2::Subnet
     Properties:
@@ -101,7 +93,6 @@ Resources:
       AvailabilityZone: !Select [1, !GetAZs '']
       MapPublicIpOnLaunch: true
       Tags: [{ Key: Name, Value: hannctl-team3-public-b }]
-  # 앱 서브넷(사설): EC2 웹 서버, EKS 노드
   AppA:
     Type: AWS::EC2::Subnet
     Properties:
@@ -116,7 +107,6 @@ Resources:
       CidrBlock: 10.30.11.0/24
       AvailabilityZone: !Select [1, !GetAZs '']
       Tags: [{ Key: Name, Value: hannctl-team3-app-b }]
-  # DB 서브넷(사설, 인터넷 경로 없음): RDS
   DbA:
     Type: AWS::EC2::Subnet
     Properties:
@@ -161,7 +151,6 @@ Resources:
       AllocationId: !GetAtt NatEip.AllocationId
       Tags: [{ Key: Name, Value: hannctl-team3-nat }]
 
-  # [3조 추가] VPC Flow Logs: 보안 그룹·NACL 이 거부(REJECT)한 접속 시도만 기록 → 망분리 동작 증거
   FlowLogGroup:
     Type: AWS::Logs::LogGroup
     DeletionPolicy: Delete
@@ -223,7 +212,6 @@ Resources:
     Type: AWS::EC2::SubnetRouteTableAssociation
     Properties: { SubnetId: !Ref DbB, RouteTableId: !Ref DbRt }
 
-  # ------------------------------------------------------------------ 보안 그룹
   AlbSg:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -255,7 +243,6 @@ Resources:
       SecurityGroupIngress:
         - { IpProtocol: tcp, FromPort: 3306, ToPort: 3306, SourceSecurityGroupId: !Ref WebSg }
       Tags: [{ Key: Name, Value: hannctl-team3-db-sg }]
-  # ALB → EKS 노드의 NodePort(30080) 허용 (EKS 가 만든 클러스터 보안 그룹에 규칙 추가)
   NodePortFromAlb:
     Type: AWS::EC2::SecurityGroupIngress
     Properties:
@@ -266,7 +253,6 @@ Resources:
       SourceSecurityGroupId: !Ref AlbSg
       Description: ALB to emergency NodePort
 
-  # ------------------------------------------------------------------ DB (RDS + Secrets Manager)
   DbSecret:
     Type: AWS::SecretsManager::Secret
     Properties:
@@ -277,7 +263,6 @@ Resources:
         GenerateStringKey: password
         PasswordLength: 20
         ExcludePunctuation: true
-  # 앱 전용 DB 계정의 비밀번호. DB 안의 계정은 db-setup.sh 가 만든다
   DbAppSecret:
     Type: AWS::SecretsManager::Secret
     Properties:
@@ -288,7 +273,6 @@ Resources:
         GenerateStringKey: password
         PasswordLength: 24
         ExcludePunctuation: true
-  # EnableDbTls 를 켜면 암호화하지 않은 DB 접속을 거부한다
   DbParams:
     Type: AWS::RDS::DBParameterGroup
     Properties:
@@ -296,11 +280,6 @@ Resources:
       Family: mariadb11.4
       Parameters:
         require_secure_transport: !If [DbTls, '1', '0']
-  # [3조 추가] SOC 연계: MariaDB 감사 로그(접속·DDL·DCL)를 CloudWatch Logs 로 내보낸다.
-  # 모든 쿼리(QUERY)는 부하 측정 때 양이 많아 넣지 않는다.
-  # 로그 그룹(/aws/rds/instance/hannctl-team3-db/audit)은 RDS 가 만들게 두고 스택에 넣지 않는다
-  # (스택 삭제 뒤 늦게 온 로그로 다시 생기면 다음 날 생성이 실패하므로). 보관 기간은 스택 밖에서 7일로 한 번 설정.
-  # 감사 옵션 그룹(hannctl-team3-audit)은 스택 밖에 둔다: 스택 삭제 때 DB 가 지워지기 전에 지우려다 '사용 중'으로 실패해서.
   DbSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
     Properties:
@@ -332,7 +311,6 @@ Resources:
       BackupRetentionPeriod: 1
       DeleteAutomatedBackups: true
       DeletionProtection: false
-  # 관리자 비밀에 DB 주소(host)도 함께 넣는다
   DbSecretAttach:
     Type: AWS::SecretsManager::SecretTargetAttachment
     Properties:
@@ -340,7 +318,6 @@ Resources:
       TargetId: !Ref Db
       TargetType: AWS::RDS::DBInstance
 
-  # ------------------------------------------------------------------ ALB + 대상 그룹
   Alb:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
     Properties:
@@ -349,7 +326,6 @@ Resources:
       Type: application
       Subnets: [!Ref PublicA, !Ref PublicB]
       SecurityGroups: [!Ref AlbSg]
-      # [3조 추가] SOC 접속 로그: 스택 밖 S3 버킷(7일 보관)
       LoadBalancerAttributes:
         - { Key: access_logs.s3.enabled, Value: 'true' }
         - { Key: access_logs.s3.bucket, Value: !Sub 'hannctl-team3-alb-logs-${AWS::AccountId}' }
@@ -391,7 +367,6 @@ Resources:
       Port: 80
       Protocol: HTTP
       DefaultActions: [{ Type: forward, TargetGroupArn: !Ref WebTg }]
-  # /emergency 로 오는 요청만 EKS 로 보낸다
   EmergencyRule:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
     Properties:
@@ -400,7 +375,6 @@ Resources:
       Conditions: [{ Field: path-pattern, Values: [/emergency, /emergency/*] }]
       Actions: [{ Type: forward, TargetGroupArn: !Ref EmergencyTg }]
 
-  # 인증서를 지정했을 때만 HTTPS(443)를 연다
   HttpsListener:
     Type: AWS::ElasticLoadBalancingV2::Listener
     Condition: HasCert
@@ -431,7 +405,6 @@ Resources:
       AliasTarget:
         DNSName: !GetAtt Alb.DNSName
         HostedZoneId: !GetAtt Alb.CanonicalHostedZoneID
-  # 도메인으로 온 HTTP 요청은 HTTPS 로 돌려보낸다. ALB 주소로 직접 온 요청(점검 스크립트·부하 발생기)은 그대로 HTTP
   HttpRedirectRule:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
     Condition: RedirectHttp
@@ -444,7 +417,6 @@ Resources:
         - Type: redirect
           RedirectConfig: { Protocol: HTTPS, Port: '443', StatusCode: HTTP_301 }
 
-  # ------------------------------------------------------------------ WAF
   WebAcl:
     Type: AWS::WAFv2::WebACL
     Properties:
@@ -527,7 +499,6 @@ Resources:
                 NotStatement:
                   Statement: { IPSetReferenceStatement: { Arn: !GetAtt NatIpSet.Arn } }
           VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: all-rate }
-  # [3조 추가] SOC 가 확인한 공격 IP 를 넣는 목록 (aws wafv2 update-ip-set 으로 추가)
   IocIpSet:
     Type: AWS::WAFv2::IPSet
     Properties:
@@ -535,7 +506,6 @@ Resources:
       Scope: REGIONAL
       IPAddressVersion: IPV4
       Addresses: []
-  # [3조 추가] 우리 NAT 게이트웨이 IP (부하 발생기 트래픽을 봇 관찰 규칙에서 제외)
   NatIpSet:
     Type: AWS::WAFv2::IPSet
     Properties:
@@ -546,7 +516,6 @@ Resources:
   WebAclAssoc:
     Type: AWS::WAFv2::WebACLAssociation
     Properties: { ResourceArn: !Ref Alb, WebACLArn: !GetAtt WebAcl.Arn }
-  # WAF 로그 → CloudWatch Logs (SOC 가 읽는 곳). 이름은 반드시 aws-waf-logs- 로 시작해야 한다
   WafLogGroup:
     Type: AWS::Logs::LogGroup
     DeletionPolicy: Delete
@@ -565,7 +534,6 @@ Resources:
         - SingleHeader: { Name: cookie }
         - SingleHeader: { Name: authorization }
 
-  # ------------------------------------------------------------------ EC2 웹 서버 (Auto Scaling)
   WebRole:
     Type: AWS::IAM::Role
     Properties:
@@ -581,7 +549,6 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement: [{ Effect: Allow, Action: secretsmanager:GetSecretValue, Resource: !Ref DbAppSecret }]
-        # [3조 추가] 계정 잠금 승인 메시지를 읽고 지운다(보내는 권한은 SOC 역할에만 있다)
         - PolicyName: read-account-lock-queue
           PolicyDocument:
             Version: '2012-10-17'
@@ -967,7 +934,6 @@ Resources:
       DefaultInstanceWarmup: 60
       Tags:
         - { Key: Name, Value: hannctl-team3-web, PropagateAtLaunch: true }
-  # CPU 평균 40% 를 넘으면 서버를 늘리고, 내려가면 줄인다
   WebCpuPolicy:
     Type: AWS::AutoScaling::ScalingPolicy
     Properties:
@@ -977,7 +943,6 @@ Resources:
         PredefinedMetricSpecification: { PredefinedMetricType: ASGAverageCPUUtilization }
         TargetValue: 40
 
-  # ------------------------------------------------------------------ EKS (긴급 정보 전용)
   EksClusterRole:
     Type: AWS::IAM::Role
     Properties:
@@ -1000,8 +965,6 @@ Resources:
         EndpointPublicAccess: true
         EndpointPrivateAccess: true
         PublicAccessCidrs: !Ref EksApiAllowedCidrs   # [3조 추가] 기본 0.0.0.0/0, 스택 만들 때 각자 CloudShell IP 로 좁힌다
-      # [3조 추가] SOC 연계: 제어부 audit 로그만 /aws/eks/hannctl-team3-eks/cluster 로 보낸다.
-      # 로그 그룹은 EKS 가 만들게 두고 스택에 넣지 않는다(DB 감사 로그와 같은 이유)
       Logging:
         ClusterLogging:
           EnabledTypes:
@@ -1032,7 +995,6 @@ Resources:
       ScalingConfig: { MinSize: 2, DesiredSize: 2, MaxSize: 3 }
       Labels: { app: safetravel }
       Tags: { Name: hannctl-team3-node, Project: hannctl, 'hannctl:scenario': team3 }
-  # HPA 가 Pod CPU 사용량을 알 수 있게 해 주는 애드온
   MetricsServer:
     Type: AWS::EKS::Addon
     DependsOn: NodeGroup
@@ -1040,9 +1002,6 @@ Resources:
       ClusterName: !Ref EksCluster
       AddonName: metrics-server
       ResolveConflicts: OVERWRITE
-  # [3조 추가] SOC 연계: Container Insights. 노드·파드 CPU/메모리 성능 로그를
-  # /aws/containerinsights/hannctl-team3-eks/performance 로 보낸다(요금 발생, 크레딧 적용).
-  # 로그 그룹은 에이전트가 만들게 두고 스택에 넣지 않는다(DB 감사 로그와 같은 이유). 보관 7일은 스택 밖에서 한 번 설정.
   ContainerInsights:
     Type: AWS::EKS::Addon
     DependsOn: [NodeGroup, MetricsServer]
@@ -1050,10 +1009,7 @@ Resources:
       ClusterName: !Ref EksCluster
       AddonName: amazon-cloudwatch-observability
       ResolveConflicts: OVERWRITE
-      # SOC 는 performance 로그만 읽는다. 컨테이너 로그(application·dataplane·host)는 양이 많아 요금이 커지므로 끈다
       ConfigurationValues: '{"containerLogs":{"enabled":false}}'
-  # [3조 추가] SOC 연계: 계정 잠금 승인 메시지 큐(FIFO). 이름을 고정해서 스택을 매일 다시 만들어도 URL·ARN 이 같다.
-  # SOC 서버 역할 하나에게만 SendMessage 를 허용한다(세션 이름 조건 없음). 앱이 읽는 기능은 앱 팀 구현 뒤에 웹 역할 권한을 추가한다.
   AccountLockQueue:
     Type: AWS::SQS::Queue
     Properties:

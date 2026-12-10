@@ -109,6 +109,8 @@ aws cloudformation create-stack --stack-name hannctl-team3 \
 > bash create-stack.sh
 > ```
 
+> ⚠️ **템플릿 크기 한도.** `--template-body`(위 명령, `create-stack.sh`, 자동 생성 Lambda)는 `stack.yaml` 이 51,200바이트를 넘으면 실패한다. `stack.yaml` 을 고친 뒤에는 `wc -c stack.yaml` 로 확인한다.
+
 **정상이면** `"StackId": "arn:aws:cloudformation:ap-northeast-2:…:stack/hannctl-team3/…"` 가 출력된다. 이것은 "만들기 시작했다"는 뜻이고, 실제 생성은 AWS 안에서 계속 진행된다.
 
 ![스택 생성 시작](img/01-create-stack.jpg)
