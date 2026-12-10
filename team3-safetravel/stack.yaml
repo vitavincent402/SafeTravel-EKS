@@ -622,6 +622,7 @@ Resources:
             dnf install -y python3 python3-pip >/dev/null
             pip3 install PyMySQL==1.1.2 >/dev/null
             mkdir -p /opt/safetravel
+            curl -sSf --retry 5 -o /opt/safetravel/rds.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
             cat > /opt/safetravel/app.py <<'APP'
             import hashlib, hmac, html, json, os, re, ssl, subprocess, threading, time, urllib.parse, urllib.request
             from http.cookies import SimpleCookie
@@ -636,11 +637,8 @@ Resources:
 
             INSTANCE, AZ = imds("instance-id"), imds("placement/availability-zone")
 
-            # EnableDbTls 가 true 면 DB 에 TLS 접속
-            TLS = ssl.create_default_context()
-            TLS.check_hostname = False
-            TLS.verify_mode = ssl.CERT_NONE
-            DB_TLS = TLS if "${EnableDbTls}" == "true" else None
+            # DB TLS + 인증서 검증
+            DB_TLS = ssl.create_default_context(cafile="/opt/safetravel/rds.pem") if "${EnableDbTls}" == "true" else None
 
             # 앱 DB 계정 비밀은 메모리에만 둔다
             secret = {}
