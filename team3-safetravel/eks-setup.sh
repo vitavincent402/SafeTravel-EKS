@@ -378,7 +378,8 @@ for i in $(seq 1 10); do curl -s "$ALB/emergency/pod"; done | sort | uniq -c
 echo "  CloudWatch 로그 스트림 (fluent-bit 가 보낸 것):"
 sleep 10
 aws logs describe-log-streams --log-group-name /hannctl/team3/eks-emergency \
-  --query 'logStreams[].logStreamName' --output text
+  --query 'logStreams[].logStreamName' --output text \
+  || echo "  (로그 그룹 없음: 스택에 EksAppLogGroup 이 있는지 확인)"
 # 운영 중에 쓸 서비스 주소(ALB)와 WAF 로그 요약 명령(waflog)을 저장한다
 cat > ~/team3.env <<ENV
 export AWS_REGION=ap-northeast-2 AWS_PAGER=""
