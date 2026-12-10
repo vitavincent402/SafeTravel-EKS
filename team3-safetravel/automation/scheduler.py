@@ -12,6 +12,7 @@ import boto3
 STACK = 'hannctl-team3'
 REGION = 'ap-northeast-2'
 TEMPLATE_URL = os.environ['TEMPLATE_URL']        # GitHub main 의 stack.yaml (raw)
+BUCKET = os.environ['TEMPLATE_BUCKET']          # 템플릿을 올려 두는 S3 버킷(스택 밖)
 DEPLOY_ROLE = os.environ['DEPLOY_ROLE_ARN']      # CloudFormation 이 생성·삭제에 쓰는 역할
 TOPIC = os.environ['TOPIC_ARN']
 ADMINS = [a for a in os.environ.get('EKS_ADMIN_ARNS', '').split(',') if a]
@@ -44,13 +45,18 @@ def create():
     st = status()
     if st:
         return notify('생성 건너뜀', f'스택이 이미 있습니다 (상태 {st}).')
-    body = urllib.request.urlopen(TEMPLATE_URL, timeout=20).read().decode()
     params, https = https_params()
-    cfn.create_stack(StackName=STACK, TemplateBody=body, RoleARN=DEPLOY_ROLE, Parameters=params,
+    cfn.create_stack(StackName=STACK, TemplateURL=upload_template(), RoleARN=DEPLOY_ROLE, Parameters=params,
                      Capabilities=['CAPABILITY_NAMED_IAM'],
                      Tags=[{'Key': 'Project', 'Value': 'hannctl'}, {'Key': 'hannctl:scenario', 'Value': 'team3'},
                            {'Key': 'hannctl:auto', 'Value': 'scheduler'}])
     notify('생성 시작', f'스택 생성을 시작했습니다({https}). 약 13분 뒤 "생성 완료" 알림이 갑니다.')
+
+
+def upload_template():  # 템플릿이 직접 전달 한도(51,200자)를 넘어서 S3 에 올린 뒤 주소로 넘긴다
+    body = urllib.request.urlopen(TEMPLATE_URL, timeout=20).read()
+    boto3.client('s3', region_name=REGION).put_object(Bucket=BUCKET, Key='stack.yaml', Body=body)
+    return f'https://{BUCKET}.s3.{REGION}.amazonaws.com/stack.yaml'
 
 
 def https_params():  # create-stack.sh 와 같은 방식: 발급된 인증서와 호스팅 영역이 있으면 HTTPS·도메인 연결을 켠다

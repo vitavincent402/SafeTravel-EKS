@@ -28,7 +28,11 @@ PARAMS=("ParameterKey=CertificateArn,ParameterValue=$CERT"
 [ -z "${EKS_CIDRS:-}" ] || PARAMS+=("ParameterKey=EksApiAllowedCidrs,ParameterValue=\"$EKS_CIDRS\"")
 
 echo "도메인: $DOMAIN / 인증서·호스팅 영역 확인 완료. 스택 생성을 시작합니다."
+# 템플릿이 직접 전달 한도(51,200자)를 넘어서 S3 에 올린 뒤 주소로 넘긴다
+BUCKET=hannctl-team3-cfn-$(aws sts get-caller-identity --query Account --output text)
+aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null || aws s3 mb "s3://$BUCKET" --region ap-northeast-2
+aws s3 cp stack.yaml "s3://$BUCKET/stack.yaml" --only-show-errors
 aws cloudformation create-stack --stack-name "$STACK" \
-  --template-body file://stack.yaml --capabilities CAPABILITY_NAMED_IAM \
+  --template-url "https://$BUCKET.s3.ap-northeast-2.amazonaws.com/stack.yaml" --capabilities CAPABILITY_NAMED_IAM \
   --tags Key=Project,Value=hannctl Key=hannctl:scenario,Value=team3 \
   --parameters "${PARAMS[@]}"

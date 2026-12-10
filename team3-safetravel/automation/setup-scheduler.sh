@@ -13,6 +13,8 @@ FN=team3-stack-scheduler
 DEPLOY=team3-auto-cfn-deploy; LROLE=team3-auto-lambda; SROLE=team3-auto-scheduler; BROLE=team3-auto-setup; PROJECT=team3-stack-setup
 TOPIC_NAME=team3-stack-alerts; PARAM=/hannctl/team3/auto-delete
 TEMPLATE_URL=https://raw.githubusercontent.com/vitavincent402/SafeTravel-EKS/main/team3-safetravel/stack.yaml
+BUCKET=hannctl-team3-cfn-$ACCT   # 템플릿을 올려 두는 버킷(스택 밖). 51,200자 한도를 피한다
+aws s3api head-bucket --bucket $BUCKET 2>/dev/null || aws s3 mb s3://$BUCKET
 ADMINS=arn:aws:iam::$ACCT:user/team3-netsec-1,arn:aws:iam::$ACCT:user/team3-container,arn:aws:iam::$ACCT:role/$BROLE
 
 if [ "${1:-}" = disable ]; then   # 일정만 지운다 (다시 켜려면 이 스크립트를 인자 없이 다시 실행)
@@ -58,6 +60,7 @@ aws iam put-role-policy --role-name $LROLE --policy-name team3-stack-scheduler -
  {\"Effect\":\"Allow\",\"Action\":[\"acm:ListCertificates\",\"route53:ListHostedZonesByName\"],\"Resource\":\"*\"},
  {\"Effect\":\"Allow\",\"Action\":\"codebuild:StartBuild\",\"Resource\":\"arn:aws:codebuild:$R:$ACCT:project/$PROJECT\"},
  {\"Effect\":\"Allow\",\"Action\":\"sns:Publish\",\"Resource\":\"$TOPIC\"},
+ {\"Effect\":\"Allow\",\"Action\":[\"s3:PutObject\",\"s3:GetObject\"],\"Resource\":\"arn:aws:s3:::$BUCKET/stack.yaml\"},
  {\"Effect\":\"Allow\",\"Action\":[\"ssm:GetParameter\",\"ssm:PutParameter\"],\"Resource\":\"arn:aws:ssm:$R:$ACCT:parameter$PARAM\"}]}"
 sleep 10   # 새 역할이 퍼질 때까지
 
@@ -84,7 +87,7 @@ fi
 
 echo "━━━ [4/6] Lambda ($FN)"
 rm -f /tmp/fn.zip && zip -qj /tmp/fn.zip scheduler.py
-ENV="{\"Variables\":{\"TEMPLATE_URL\":\"$TEMPLATE_URL\",\"DEPLOY_ROLE_ARN\":\"arn:aws:iam::$ACCT:role/$DEPLOY\",\"TOPIC_ARN\":\"$TOPIC\",\"EKS_ADMIN_ARNS\":\"$ADMINS\",\"SETUP_PROJECT\":\"$PROJECT\"}}"
+ENV="{\"Variables\":{\"TEMPLATE_URL\":\"$TEMPLATE_URL\",\"TEMPLATE_BUCKET\":\"$BUCKET\",\"DEPLOY_ROLE_ARN\":\"arn:aws:iam::$ACCT:role/$DEPLOY\",\"TOPIC_ARN\":\"$TOPIC\",\"EKS_ADMIN_ARNS\":\"$ADMINS\",\"SETUP_PROJECT\":\"$PROJECT\"}}"
 if aws lambda get-function --function-name $FN >/dev/null 2>&1; then
   aws lambda update-function-code --function-name $FN --zip-file fileb:///tmp/fn.zip >/dev/null
   aws lambda wait function-updated --function-name $FN
