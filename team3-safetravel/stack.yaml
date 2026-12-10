@@ -38,22 +38,22 @@ Parameters:
   EnableDbTls:
     Type: String
     AllowedValues: ['false', 'true']
-    Default: 'false'
+    Default: 'true'
     Description: true = DB accepts and the app uses only TLS connections
   EnableDbEncryption:
     Type: String
     AllowedValues: ['false', 'true']
-    Default: 'false'
+    Default: 'true'
     Description: true = RDS storage encryption. Choose at stack creation (cannot be changed by update)
   EnableEbsEncryption:
     Type: String
     AllowedValues: ['false', 'true']
-    Default: 'false'
+    Default: 'true'
     Description: true = web server disk encryption (applies to new servers)
   EnableMultiAz:
     Type: String
     AllowedValues: ['false', 'true']
-    Default: 'false'
+    Default: 'true'
     Description: true = RDS Multi-AZ
 
 Conditions:
