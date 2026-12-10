@@ -92,8 +92,9 @@ ls
 `stack.yaml` 한 파일로 VPC, ALB, WAF, EC2 Auto Scaling, RDS, Secrets Manager, EKS 클러스터·노드 그룹을 한 번에 만든다. 모든 리소스에는 `Project=hannctl`, `hannctl:scenario=team3` 태그가 붙는다.
 
 ```bash
+aws s3 cp stack.yaml s3://hannctl-team3-cfn-423333378996/stack.yaml   # 템플릿이 커서 S3 에 올려 쓴다
 aws cloudformation create-stack --stack-name hannctl-team3 \
-  --template-body file://stack.yaml --capabilities CAPABILITY_NAMED_IAM \
+  --template-url https://hannctl-team3-cfn-423333378996.s3.ap-northeast-2.amazonaws.com/stack.yaml --capabilities CAPABILITY_NAMED_IAM \
   --tags Key=Project,Value=hannctl Key=hannctl:scenario,Value=team3
 ```
 
