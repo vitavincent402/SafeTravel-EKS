@@ -812,6 +812,7 @@ Resources:
                 if u.path == "/health":
                   return self.reply(200, b"ok\n", "text/plain")
                 if u.path == "/":
+                  hashlib.pbkdf2_hmac("sha256", b"load", b"load", 100000)  # 부하용 계산
                   return self.main_page()
                 if u.path == "/signup":
                   return self.send(200, SIGNUP.format(msg=""))
