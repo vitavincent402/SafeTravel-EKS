@@ -410,6 +410,9 @@ Resources:
       Protocol: HTTPS
       SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
       Certificates: [{ CertificateArn: !Ref CertificateArn }]
+      ListenerAttributes:   # 보안 응답 헤더: HTTPS 만 사용(1일), 다른 사이트에 화면 삽입 금지
+        - { Key: routing.http.response.strict_transport_security.header_value, Value: max-age=86400 }
+        - { Key: routing.http.response.x_frame_options.header_value, Value: DENY }
       DefaultActions: [{ Type: forward, TargetGroupArn: !Ref WebTg }]
   HttpsEmergencyRule:
     Type: AWS::ElasticLoadBalancingV2::ListenerRule
