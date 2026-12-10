@@ -21,6 +21,7 @@ case "$status" in
   *) echo "  스택 상태가 '$status' 입니다. CloudFormation 콘솔에서 CREATE_COMPLETE 가 된 뒤 다시 실행하세요."; exit 1 ;;
 esac
 ALB=$(out AlbUrl); CLUSTER=$(out ClusterName); NG=$(out NodeGroupName); TG=$(out EmergencyTargetGroupArn)
+FB_ROLE=$(out FluentBitRoleArn)   # [3조 추가] 로그 수집 Pod 에 붙일 IRSA 역할
 echo "  서비스 주소 : $ALB"
 echo "  EKS 클러스터: $CLUSTER  /  노드 그룹: $NG"
 
@@ -32,7 +33,11 @@ kubectl get nodes -o wide
 
 # ----------------------------------------------------------------------------
 step 3/6 "Kubernetes 리소스 만들기 (Namespace · ConfigMap · Deployment · Service · HPA · 부하 발생기)"
-sed "s#__ALB__#${ALB}#g" <<'YAML' | kubectl apply -f -
+# [3조 추가] Envoy Gateway 설치: 요청 하나하나를 Pod 에 나눠 주는 입구(Gateway API). 이미 있으면 그대로 둔다
+EG_VERSION=v1.10.0
+kubectl apply --server-side -f "https://github.com/envoyproxy/gateway/releases/download/${EG_VERSION}/install.yaml" >/dev/null
+kubectl wait --for=condition=Available deployment/envoy-gateway -n envoy-gateway-system --timeout=300s
+sed -e "s#__ALB__#${ALB}#g" -e "s#__FLUENTBIT_ROLE__#${FB_ROLE}#g" <<'YAML' | kubectl apply -f -
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -88,6 +93,12 @@ spec:
     metadata:
       labels: { app: emergency }
     spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: emergency }
       containers:
         - name: nginx
           image: public.ecr.aws/nginx/nginx:stable-alpine
@@ -98,6 +109,10 @@ spec:
           readinessProbe:
             httpGet: { path: /emergency/healthz, port: 80 }
             periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /emergency/healthz, port: 80 }
+            periodSeconds: 10
+            failureThreshold: 3
           volumeMounts:
             - { name: conf, mountPath: /etc/nginx/conf.d }
             - { name: page, mountPath: /usr/share/nginx/html/emergency }
@@ -107,17 +122,88 @@ spec:
         - name: page
           configMap: { name: emergency-page, items: [{ key: index.html, path: index.html }] }
 ---
-# Service: 모든 노드의 30080 포트로 들어온 요청을 긴급 정보 Pod 들에 나눠 준다 (ALB 가 이 포트로 보낸다)
+# Service: [3조 추가] 클러스터 안에서만 쓰는 창구. 노드 30080 은 Envoy 가 받고, Envoy 가 요청마다 이 Service 의 Pod 에 나눠 준다
 apiVersion: v1
 kind: Service
 metadata:
   name: emergency
   namespace: safetravel
 spec:
-  type: NodePort
+  type: ClusterIP
   selector: { app: emergency }
   ports:
-    - { port: 80, targetPort: 80, nodePort: 30080 }
+    - { port: 80, targetPort: 80 }
+---
+# [3조 추가] Envoy 설정: 노드 30080 으로 받고(로드밸런서 추가 생성 안 함), 2개를 가용 영역에 나눠 두고, 한 번에 1개씩만 내보낸다
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: emergency-proxy
+  namespace: safetravel
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 2
+        pod:
+          labels: { app: envoy-emergency }
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: topology.kubernetes.io/zone
+              whenUnsatisfiable: ScheduleAnyway
+              labelSelector:
+                matchLabels: { app: envoy-emergency }
+      envoyPDB:
+        maxUnavailable: 1
+      envoyService:
+        type: NodePort
+        externalTrafficPolicy: Cluster
+        patch:
+          type: StrategicMerge
+          value:
+            spec:
+              ports:
+                - port: 80
+                  nodePort: 30080
+---
+# [3조 추가] 입구 종류: Envoy Gateway 가 관리한다
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: eg
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+# [3조 추가] 입구: 80 으로 받는다. 위 EnvoyProxy 설정대로 Envoy Pod 를 띄운다
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: emergency-gw
+  namespace: safetravel
+spec:
+  gatewayClassName: eg
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: emergency-proxy
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+---
+# [3조 추가] 안내판: /emergency 로 시작하는 요청은 emergency Service 로 보낸다 (요청마다 Pod 를 고른다)
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: emergency
+  namespace: safetravel
+spec:
+  parentRefs: [{ name: emergency-gw }]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /emergency } }]
+      backendRefs: [{ name: emergency, port: 80 }]
 ---
 # HPA: Pod CPU 평균이 요청량의 50% 를 넘으면 Pod 를 늘린다 (2개 ~ 8개)
 apiVersion: autoscaling/v2
@@ -134,6 +220,17 @@ spec:
       resource: { name: cpu, target: { type: Utilization, averageUtilization: 50 } }
   behavior:
     scaleDown: { stabilizationWindowSeconds: 60 }
+---
+# PDB: 노드를 비울 때 긴급 정보 Pod 를 한 번에 1개씩만 내보낸다
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: emergency-pdb
+  namespace: safetravel
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: emergency }
 ---
 # 부하 발생기: 평소에는 0개. 재난 상황을 재현할 때 개수를 늘리면 ALB 로 요청을 쏟아낸다
 apiVersion: apps/v1
@@ -157,11 +254,97 @@ spec:
           resources:
             requests: { cpu: 100m, memory: 32Mi }
             limits:   { cpu: 500m, memory: 128Mi }
+---
+# [3조 추가] 로그 수집용 방
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: logging
+---
+# [3조 추가] 로그 수집 Pod 의 신분증. 명찰(annotation)로 IRSA 역할을 연결한다
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fluent-bit
+  namespace: logging
+  annotations:
+    eks.amazonaws.com/role-arn: __FLUENTBIT_ROLE__
+---
+# [3조 추가] 로그 수집기 설정: 긴급 정보 nginx 로그 파일을 읽어서 CloudWatch 로 보낸다
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fluent-bit-config
+  namespace: logging
+data:
+  fluent-bit.conf: |
+    [SERVICE]
+        Flush         5
+        Log_Level     info
+        Parsers_File  /config/parsers.conf
+    [INPUT]
+        Name              tail
+        Tag               emergency.*
+        Path              /var/log/containers/emergency-*_safetravel_nginx-*.log
+        Parser            cri
+        DB                /var/fluent-bit/state/emergency.db
+        Mem_Buf_Limit     5MB
+        Refresh_Interval  10
+    [OUTPUT]
+        Name               cloudwatch_logs
+        Match              emergency.*
+        region             ap-northeast-2
+        log_group_name     /hannctl/team3/eks-emergency
+        log_stream_prefix  eks-
+        auto_create_group  false
+  parsers.conf: |
+    [PARSER]
+        Name         cri
+        Format       regex
+        Regex        ^(?<time>[^ ]+) (?<stream>stdout|stderr) (?<logtag>[^ ]*) (?<log>.*)$
+        Time_Key     time
+        Time_Format  %Y-%m-%dT%H:%M:%S.%L%z
+---
+# [3조 추가] 로그 수집기: 노드마다 1개씩 떠서 그 노드의 긴급 정보 로그를 읽어 보낸다
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fluent-bit
+  namespace: logging
+spec:
+  selector:
+    matchLabels: { app: fluent-bit }
+  template:
+    metadata:
+      labels: { app: fluent-bit }
+    spec:
+      serviceAccountName: fluent-bit
+      containers:
+        - name: fluent-bit
+          image: public.ecr.aws/aws-observability/aws-for-fluent-bit:stable
+          command: ["/fluent-bit/bin/fluent-bit", "-c", "/config/fluent-bit.conf"]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits:   { cpu: 200m, memory: 128Mi }
+          volumeMounts:
+            - { name: config, mountPath: /config }
+            - { name: varlog, mountPath: /var/log, readOnly: true }
+            - { name: state, mountPath: /var/fluent-bit/state }
+      volumes:
+        - name: config
+          configMap: { name: fluent-bit-config }
+        - name: varlog
+          hostPath: { path: /var/log }
+        - name: state
+          hostPath: { path: /var/fluent-bit/state, type: DirectoryOrCreate }
 YAML
 
 # ----------------------------------------------------------------------------
 step 4/6 "긴급 정보 Pod 준비 대기"
 kubectl -n "$NS" rollout status deploy/emergency --timeout=180s
+# [3조 추가] Envoy 입구가 준비될 때까지 기다린다 (Envoy Pod 2개와 노드 30080 문이 만들어짐)
+kubectl -n "$NS" wait --for=condition=Programmed gateway/emergency-gw --timeout=180s
+kubectl -n logging rollout status ds/fluent-bit --timeout=120s   # [3조 추가] 노드마다 로그 수집기가 뜰 때까지 기다린다
 
 # ----------------------------------------------------------------------------
 step 5/6 "노드 그룹을 ALB 대상 그룹에 연결 (/emergency → 노드의 30080 포트)"
@@ -181,10 +364,23 @@ aws elbv2 describe-target-health --target-group-arn "$TG" \
 # ----------------------------------------------------------------------------
 step 6/6 "동작 확인"
 kubectl -n "$NS" get deploy,svc,hpa,pods -o wide
+# [3조 추가] Envoy 입구 확인: 입구·안내판 상태, Envoy Pod 가 어느 노드에 있는지, 노드 30080 문
+kubectl -n "$NS" get gateway,httproute
+kubectl -n envoy-gateway-system get pods,svc -l gateway.envoyproxy.io/owning-gateway-name=emergency-gw -o wide
+kubectl -n logging get ds,pods -o wide   # [3조 추가] 로그 수집기: 노드 수만큼 떠 있어야 한다
 echo
 printf '  메인 화면      %s/            → HTTP %s\n' "$ALB" "$(curl -s -o /dev/null -w '%{http_code}' "$ALB/")"
 printf '  긴급 정보 화면 %s/emergency/  → HTTP %s\n' "$ALB" "$(curl -s -o /dev/null -w '%{http_code}' "$ALB/emergency/")"
-# 실습 중에 쓸 서비스 주소(ALB)와 WAF 로그 요약 명령(waflog)을 저장한다
+# [3조 추가] 요청 분산 확인: 10번 요청해서 응답한 Pod 이름을 센다 (한 Pod 에 몰리지 않고 섞이면 정상)
+echo "  긴급 정보 응답 Pod (10번 요청):"
+for i in $(seq 1 10); do curl -s "$ALB/emergency/pod"; done | sort | uniq -c
+# [3조 추가] 로그 수집 확인: 방금 보낸 요청 로그가 CloudWatch 에 도착했는지 본다
+echo "  CloudWatch 로그 스트림 (fluent-bit 가 보낸 것):"
+sleep 10
+aws logs describe-log-streams --log-group-name /hannctl/team3/eks-emergency \
+  --query 'logStreams[].logStreamName' --output text \
+  || echo "  (로그 그룹 없음: 스택에 EksAppLogGroup 이 있는지 확인)"
+# 운영 중에 쓸 서비스 주소(ALB)와 WAF 로그 요약 명령(waflog)을 저장한다
 cat > ~/team3.env <<ENV
 export AWS_REGION=ap-northeast-2 AWS_PAGER=""
 export ALB=$ALB
