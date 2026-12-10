@@ -1021,6 +1021,23 @@ Resources:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
         - !Sub arn:${AWS::Partition}:iam::aws:policy/CloudWatchAgentServerPolicy   # [3조 추가] Container Insights 에이전트가 노드 역할로 지표·로그를 보낸다
+  # [3조 추가] EKS 노드 시작 템플릿: 디스크 암호화(웹 서버와 같은 EnableEbsEncryption 스위치), IMDSv2
+  NodeLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: hannctl-team3-node
+      LaunchTemplateData:
+        # 홉 2: Container Insights 에이전트(컨테이너)가 노드 역할 권한을 받으려면 2가 필요하다
+        MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 2 }
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: { Encrypted: !If [EbsEncrypted, true, false], VolumeSize: 20, VolumeType: gp3 }
+        TagSpecifications:
+          - ResourceType: volume
+            Tags:
+              - { Key: Name, Value: hannctl-team3-node }
+              - { Key: Project, Value: hannctl }
+              - { Key: 'hannctl:scenario', Value: team3 }
   NodeGroup:
     Type: AWS::EKS::Nodegroup
     DependsOn: [AppRoute, AppAssocA, AppAssocB, EmergencyTg]   # 지울 때 노드 그룹이 대상 그룹보다 먼저 지워지게
@@ -1031,7 +1048,12 @@ Resources:
       Subnets: [!Ref AppA, !Ref AppB]
       AmiType: AL2023_x86_64_STANDARD
       InstanceTypes: [t3.medium]
+      LaunchTemplate:   # [3조 추가] 위 NodeLaunchTemplate 으로 노드를 만든다
+        Id: !Ref NodeLaunchTemplate
+        Version: !GetAtt NodeLaunchTemplate.LatestVersionNumber
       ScalingConfig: { MinSize: 2, DesiredSize: 2, MaxSize: 3 }
+      NodeRepairConfig:   # [3조 추가] 일을 못 하는 노드를 자동으로 재부팅·교체
+        Enabled: true
       Labels: { app: safetravel }
       Tags: { Name: hannctl-team3-node, Project: hannctl, 'hannctl:scenario': team3 }
   # HPA 가 Pod CPU 사용량을 알 수 있게 해 주는 애드온
@@ -1041,6 +1063,50 @@ Resources:
     Properties:
       ClusterName: !Ref EksCluster
       AddonName: metrics-server
+      ResolveConflicts: OVERWRITE
+  # [3조 추가] IRSA: 클러스터를 IAM 에 "믿을 수 있는 신분증 발급처(OIDC)"로 등록한다
+  EksOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: !GetAtt EksCluster.OpenIdConnectIssuerUrl
+      ClientIdList: [sts.amazonaws.com]
+  # [3조 추가] 긴급 정보 접속 로그를 모으는 곳 (SOC 분석용, 1일 보관)
+  EksAppLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: /hannctl/team3/eks-emergency
+      RetentionInDays: 1
+  # [3조 추가] 로그 수집 Pod(fluent-bit) 전용 역할: logging 방의 fluent-bit 만 쓸 수 있고, 위 로그 그룹에 쓰기만 가능
+  FluentBitRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: hannctl-team3-fluent-bit-role
+      AssumeRolePolicyDocument: !Sub
+        - |
+          {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+           "Principal":{"Federated":"${EksOidcProvider}"},
+           "Action":"sts:AssumeRoleWithWebIdentity",
+           "Condition":{"StringEquals":{
+             "${Issuer}:sub":"system:serviceaccount:logging:fluent-bit",
+             "${Issuer}:aud":"sts.amazonaws.com"}}}]}
+        - Issuer: !Select [1, !Split ['//', !GetAtt EksCluster.OpenIdConnectIssuerUrl]]
+      Policies:
+        - PolicyName: write-emergency-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams]
+                Resource: [!GetAtt EksAppLogGroup.Arn, !Sub '${EksAppLogGroup.Arn}:*']
+  # [3조 추가] 노드 로그를 읽어 커널·네트워크·디스크 문제를 찾아내는 애드온 (노드 자동 복구가 이 신호로 교체)
+  NodeMonitoringAgent:
+    Type: AWS::EKS::Addon
+    DependsOn: NodeGroup
+    Properties:
+      ClusterName: !Ref EksCluster
+      AddonName: eks-node-monitoring-agent
       ResolveConflicts: OVERWRITE
   # [3조 추가] SOC 연계: Container Insights. 노드·파드 CPU/메모리 성능 로그를
   # /aws/containerinsights/hannctl-team3-eks/performance 로 보낸다(요금 발생, 크레딧 적용).
@@ -1099,6 +1165,8 @@ Outputs:
     Value: !GetAtt AccountLockQueue.Arn
   EmergencyTargetGroupArn:
     Value: !Ref EmergencyTg
+  FluentBitRoleArn:   # [3조 추가] eks-setup.sh 가 로그 수집 Pod 에 붙일 역할
+    Value: !GetAtt FluentBitRole.Arn
   WebAsgName:
     Value: !Ref WebAsg
   WafLogGroup:
