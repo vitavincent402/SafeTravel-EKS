@@ -254,6 +254,21 @@ spec:
           resources:
             requests: { cpu: 100m, memory: 32Mi }
             limits:   { cpu: 500m, memory: 128Mi }
+---
+# [3조 추가] 로그 수집용 방
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: logging
+---
+# [3조 추가] 로그 수집 Pod 의 신분증. 명찰(annotation)로 IRSA 역할을 연결한다
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fluent-bit
+  namespace: logging
+  annotations:
+    eks.amazonaws.com/role-arn: __FLUENTBIT_ROLE__
 YAML
 
 # ----------------------------------------------------------------------------
