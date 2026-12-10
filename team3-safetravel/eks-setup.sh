@@ -344,6 +344,7 @@ step 4/6 "긴급 정보 Pod 준비 대기"
 kubectl -n "$NS" rollout status deploy/emergency --timeout=180s
 # [3조 추가] Envoy 입구가 준비될 때까지 기다린다 (Envoy Pod 2개와 노드 30080 문이 만들어짐)
 kubectl -n "$NS" wait --for=condition=Programmed gateway/emergency-gw --timeout=180s
+kubectl -n logging rollout status ds/fluent-bit --timeout=120s   # [3조 추가] 노드마다 로그 수집기가 뜰 때까지 기다린다
 
 # ----------------------------------------------------------------------------
 step 5/6 "노드 그룹을 ALB 대상 그룹에 연결 (/emergency → 노드의 30080 포트)"
@@ -366,13 +367,19 @@ kubectl -n "$NS" get deploy,svc,hpa,pods -o wide
 # [3조 추가] Envoy 입구 확인: 입구·안내판 상태, Envoy Pod 가 어느 노드에 있는지, 노드 30080 문
 kubectl -n "$NS" get gateway,httproute
 kubectl -n envoy-gateway-system get pods,svc -l gateway.envoyproxy.io/owning-gateway-name=emergency-gw -o wide
+kubectl -n logging get ds,pods -o wide   # [3조 추가] 로그 수집기: 노드 수만큼 떠 있어야 한다
 echo
 printf '  메인 화면      %s/            → HTTP %s\n' "$ALB" "$(curl -s -o /dev/null -w '%{http_code}' "$ALB/")"
 printf '  긴급 정보 화면 %s/emergency/  → HTTP %s\n' "$ALB" "$(curl -s -o /dev/null -w '%{http_code}' "$ALB/emergency/")"
 # [3조 추가] 요청 분산 확인: 10번 요청해서 응답한 Pod 이름을 센다 (한 Pod 에 몰리지 않고 섞이면 정상)
 echo "  긴급 정보 응답 Pod (10번 요청):"
 for i in $(seq 1 10); do curl -s "$ALB/emergency/pod"; done | sort | uniq -c
-# 실습 중에 쓸 서비스 주소(ALB)와 WAF 로그 요약 명령(waflog)을 저장한다
+# [3조 추가] 로그 수집 확인: 방금 보낸 요청 로그가 CloudWatch 에 도착했는지 본다
+echo "  CloudWatch 로그 스트림 (fluent-bit 가 보낸 것):"
+sleep 10
+aws logs describe-log-streams --log-group-name /hannctl/team3/eks-emergency \
+  --query 'logStreams[].logStreamName' --output text
+# 운영 중에 쓸 서비스 주소(ALB)와 WAF 로그 요약 명령(waflog)을 저장한다
 cat > ~/team3.env <<ENV
 export AWS_REGION=ap-northeast-2 AWS_PAGER=""
 export ALB=$ALB
