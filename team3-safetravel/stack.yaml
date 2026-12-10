@@ -811,8 +811,8 @@ Resources:
                 u = urllib.parse.urlparse(self.path)
                 if u.path == "/health":
                   return self.reply(200, b"ok\n", "text/plain")
+                hashlib.pbkdf2_hmac("sha256", b"safetravel", u.path.encode(), 30000)   # 화면을 만드는 데 드는 계산(부하 실험용)
                 if u.path == "/":
-                  hashlib.pbkdf2_hmac("sha256", b"load", b"load", 100000)  # 부하용 계산
                   return self.main_page()
                 if u.path == "/signup":
                   return self.send(200, SIGNUP.format(msg=""))
