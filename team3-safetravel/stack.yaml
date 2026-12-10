@@ -38,7 +38,7 @@ Parameters:
   EnableDbTls:
     Type: String
     AllowedValues: ['false', 'true']
-    Default: 'false'
+    Default: 'true'
     Description: true = DB accepts and the app uses only TLS connections
   EnableDbEncryption:
     Type: String
