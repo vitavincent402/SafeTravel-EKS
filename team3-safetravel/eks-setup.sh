@@ -304,6 +304,39 @@ data:
         Regex        ^(?<time>[^ ]+) (?<stream>stdout|stderr) (?<logtag>[^ ]*) (?<log>.*)$
         Time_Key     time
         Time_Format  %Y-%m-%dT%H:%M:%S.%L%z
+---
+# [3조 추가] 로그 수집기: 노드마다 1개씩 떠서 그 노드의 긴급 정보 로그를 읽어 보낸다
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fluent-bit
+  namespace: logging
+spec:
+  selector:
+    matchLabels: { app: fluent-bit }
+  template:
+    metadata:
+      labels: { app: fluent-bit }
+    spec:
+      serviceAccountName: fluent-bit
+      containers:
+        - name: fluent-bit
+          image: public.ecr.aws/aws-observability/aws-for-fluent-bit:stable
+          command: ["/fluent-bit/bin/fluent-bit", "-c", "/config/fluent-bit.conf"]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits:   { cpu: 200m, memory: 128Mi }
+          volumeMounts:
+            - { name: config, mountPath: /config }
+            - { name: varlog, mountPath: /var/log, readOnly: true }
+            - { name: state, mountPath: /var/fluent-bit/state }
+      volumes:
+        - name: config
+          configMap: { name: fluent-bit-config }
+        - name: varlog
+          hostPath: { path: /var/log }
+        - name: state
+          hostPath: { path: /var/fluent-bit/state, type: DirectoryOrCreate }
 YAML
 
 # ----------------------------------------------------------------------------
