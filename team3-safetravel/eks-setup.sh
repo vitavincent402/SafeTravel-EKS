@@ -293,7 +293,8 @@ data:
     [FILTER]
         Name     grep
         Match    emergency.*
-        Exclude  log /emergency/healthz
+        # 요청 줄이 정확히 healthz 이고 200 인 상태 검사만 뺀다 (User-Agent 등에 넣은 글자로는 못 숨김)
+        Exclude  log ^\S+\s-\s\S+\s\[[^\]]+\]\s"(GET|HEAD)\s/emergency/healthz\sHTTP/[0-9.]+"\s200\s
     [OUTPUT]
         Name               cloudwatch_logs
         Match              emergency.*
