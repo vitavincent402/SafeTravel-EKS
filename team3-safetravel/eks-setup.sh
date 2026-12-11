@@ -290,6 +290,11 @@ data:
         DB                /var/fluent-bit/state/emergency.db
         Mem_Buf_Limit     5MB
         Refresh_Interval  10
+    [FILTER]
+        Name     grep
+        Match    emergency.*
+        # 요청 줄이 정확히 healthz 이고 200 인 상태 검사만 뺀다 (User-Agent 등에 넣은 글자로는 못 숨김)
+        Exclude  log ^\S+\s-\s\S+\s\[[^\]]+\]\s"(GET|HEAD)\s/emergency/healthz\sHTTP/[0-9.]+"\s200\s
     [OUTPUT]
         Name               cloudwatch_logs
         Match              emergency.*
