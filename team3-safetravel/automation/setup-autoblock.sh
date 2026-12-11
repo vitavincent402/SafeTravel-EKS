@@ -10,7 +10,7 @@ export AWS_REGION=ap-northeast-2 AWS_DEFAULT_REGION=ap-northeast-2 AWS_PAGER=""
 cd "$(dirname "$0")"
 ACCT=$(aws sts get-caller-identity --query Account --output text); R=$AWS_REGION
 FN=team3-autoblock; ROLE=team3-autoblock-lambda; SROLE=team3-autoblock-scheduler; SCH=team3-autoblock
-ALLOW="${ALLOWLIST:-43.203.34.76}"; DRY="${DRY_RUN:-0}"
+ALLOW="${ALLOWLIST:-43.203.34.76,112.221.246.164}"   # 112.221.246.164: 12.11 예외 추가; DRY="${DRY_RUN:-0}"
 
 if [ "${1:-}" = disable ]; then aws scheduler update-schedule --name $SCH --state DISABLED >/dev/null 2>&1 || true; echo "일정 멈춤"; exit 0; fi
 if [ "${1:-}" = remove ]; then
