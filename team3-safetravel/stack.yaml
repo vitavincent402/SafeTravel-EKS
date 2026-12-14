@@ -847,7 +847,9 @@ Resources:
                     return self.login(get("user"), get("pw"))
                   if path == "/logout":
                     if self.token():
+                      me = self.user()
                       query("DELETE FROM sessions WHERE token_hash = %s", (token_hash(self.token()),))
+                      me and soc_log("soc_activity", self, action="logout", username="u%d" % me[0])
                     return self.redirect("/", self.cookie("", 0))
                   if path == "/checklist":
                     return self.save(form.get("item", []))
