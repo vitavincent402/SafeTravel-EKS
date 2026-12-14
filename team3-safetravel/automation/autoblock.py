@@ -51,9 +51,14 @@ def allowed_nets(nat_id):
     return nets
 
 
+def iso(ms):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ms / 1000))
+
+
 def candidates():
+    """WAF 차단 로그를 IP 별로 모은다. 반환: [(ip, 정보)] (횟수 많은 순, 기준 이상만)."""
     start = int((time.time() - WINDOW_SEC) * 1000)
-    counts, kw = Counter(), {}
+    stats, kw = {}, {}
     while True:
         r = logs.filter_log_events(logGroupName=LOG_GROUP, startTime=start,
                                    filterPattern='{ $.action = "BLOCK" }', **kw)
@@ -65,37 +70,66 @@ def candidates():
             if m.get("terminatingRuleId") == "IOC-BlockList":   # 이미 목록에 있는 IP 의 차단은 세지 않는다
                 continue
             ip = (m.get("httpRequest") or {}).get("clientIp")
-            if ip:
-                counts[ip] += 1
+            if not ip:
+                continue
+            ts = m.get("timestamp") or e["timestamp"]
+            s = stats.setdefault(ip, {"blocks": 0, "rules": Counter(), "first": ts, "last": ts})
+            s["blocks"] += 1
+            s["rules"][m.get("terminatingRuleId") or "unknown"] += 1
+            s["first"], s["last"] = min(s["first"], ts), max(s["last"], ts)
         kw = {"nextToken": r["nextToken"]} if r.get("nextToken") else None
         if not kw:
             break
-    return [ip for ip, n in counts.most_common() if n >= THRESHOLD]
+    hits = [(ip, s) for ip, s in stats.items() if s["blocks"] >= THRESHOLD]
+    return sorted(hits, key=lambda x: -x[1]["blocks"])
+
+
+def log_ip(now, ip, s, result):
+    """IP 하나에 대한 판단을 한 줄로 남긴다 (SOC 조회용)."""
+    print(json.dumps({"autoblock_ip": {
+        "time": now,                        # 판단 시각 (UTC)
+        "ip": ip,
+        "result": result,                   # added / dry_run / already_listed / allowlisted / not_public_ipv4 / cap_reached
+        "reason": "waf_block_threshold",    # 차단 사유: 창 안 WAF 차단 횟수가 기준 이상
+        "blocks": s["blocks"],              # 창 안 WAF 차단 횟수
+        "threshold": THRESHOLD,
+        "window_sec": WINDOW_SEC,
+        "rules": dict(s["rules"].most_common(5)),   # 걸린 WAF 규칙별 횟수 (상위 5개)
+        "first_seen": iso(s["first"]),      # 창 안 첫 차단 시각 (UTC)
+        "last_seen": iso(s["last"]),        # 창 안 마지막 차단 시각 (UTC)
+    }}, ensure_ascii=False))
 
 
 def handler(event=None, context=None):
+    now = iso(time.time() * 1000)
     ioc_id = find_set(IOC_NAME)
     if not ioc_id:
-        print(json.dumps({"autoblock": "no_ip_set"}))
+        print(json.dumps({"autoblock": "no_ip_set", "time": now}))
         return
     nets = allowed_nets(find_set(NAT_NAME))
     cur = waf.get_ip_set(Name=IOC_NAME, Scope="REGIONAL", Id=ioc_id)
     addrs = list(cur["IPSet"]["Addresses"])
     existing = set(addrs)
     new = []
-    for ip in candidates():
+    hits = candidates()
+    for ip, s in hits:
         try:
             a = ipaddress.ip_address(ip)
         except ValueError:
             continue
-        if a.version != 4 or not a.is_global or any(a in n for n in nets):
-            continue
-        if f"{ip}/32" in existing:
-            continue
-        if len(new) >= MAX_PER_RUN or len(addrs) + len(new) >= MAX_TOTAL:
-            break
-        new.append(f"{ip}/32")
-    print(json.dumps({"autoblock": {"dry_run": DRY_RUN, "new": new, "total": len(addrs)}}))
+        if a.version != 4 or not a.is_global:
+            log_ip(now, ip, s, "not_public_ipv4")
+        elif any(a in n for n in nets):
+            log_ip(now, ip, s, "allowlisted")
+        elif f"{ip}/32" in existing:
+            log_ip(now, ip, s, "already_listed")
+        elif len(new) >= MAX_PER_RUN or len(addrs) + len(new) >= MAX_TOTAL:
+            log_ip(now, ip, s, "cap_reached")
+        else:
+            new.append(f"{ip}/32")
+            log_ip(now, ip, s, "dry_run" if DRY_RUN else "added")
+    print(json.dumps({"autoblock": {"time": now, "dry_run": DRY_RUN, "candidates": len(hits),
+                                    "new": new, "total": len(addrs)}}))
     if new and not DRY_RUN:
         waf.update_ip_set(Name=IOC_NAME, Scope="REGIONAL", Id=ioc_id, Addresses=addrs + new,
                           LockToken=cur["LockToken"])
