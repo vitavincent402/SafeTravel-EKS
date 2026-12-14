@@ -24,7 +24,7 @@
 
 담당: ① 네트워크·보안(손영서, 혜진) · ② 서버·데이터(박유진, 최성림) · ③ 컨테이너(김만수) · ④ SOC(최준일)
 
-> 💰 리소스를 켜 두는 동안 **시간당 약 0.5달러**(약 700원)가 나간다. 실습이 끝나면 반드시 [9단계](#9단계--전체-삭제)로 모두 지운다.
+> 💰 리소스를 켜 두는 동안 **시간당 약 0.5달러**(약 700원)가 나간다. 시연이 끝나면 반드시 [9단계](#9단계--전체-삭제)로 모두 지운다.
 
 ---
 
@@ -39,7 +39,7 @@
 | 1 (DB 준비) | `bash db-setup.sh`: 테이블, 초기 데이터, 웹 서버 전용 DB 계정. 전용 계정은 DELETE·DROP 을 할 수 없다 | DB 준비 완료 |
 | 2 | `bash eks-setup.sh`: 긴급 정보 Pod, HPA, 부하 발생기 | 긴급 정보 화면 연결 |
 | 3 | 회원가입 → 로그인 → 체크리스트·검색, `/emergency/` 열기 | `DB 연결: 정상`, 새로고침하면 응답 서버 ID 가 바뀜 |
-| 4 | 부하 발생기를 늘려 접속 폭주를 재현한다. EC2 서버 확장용 k6 스크립트는 추후 추가 | Pod 수 증가 (EC2 증가는 k6 추가 후 확인) |
+| 4 | 부하 발생기를 늘려 접속 폭주를 재현한다 | Pod 수와 EC2 서버 수 증가 |
 | 5 | WAF **Count** 상태에서 SQL Injection, XSS, 로그인 반복 시도. SOC 가 WAF 로그 확인 | 요청은 통과하고 로그에 기록됨 |
 | 6 | `WafMode` 를 `Block` 으로 업데이트 (6-1 은 공격 IP 차단, 선택) | 같은 공격이 `403` |
 | 7 | EC2 서버 1대와 Pod 를 강제 종료 | 새 서버·Pod 가 자동 생성, 화면은 계속 응답 |
@@ -64,7 +64,7 @@
 >
 > ![Safe Paste 확인 창](img/00-safe-paste.jpg)
 
-4. 실습 파일을 내려받는다.
+4. 프로젝트 파일을 내려받는다.
 
 ```bash
 # [3조 수정] 내려받는 주소를 3조 저장소로 변경
@@ -155,7 +155,7 @@ bash db-setup.sh
 **무엇을 하나** — `eks-setup.sh` 가 차례로 다음을 한다.
 
 1. `aws eks update-kubeconfig` 로 **CloudShell 의 kubectl 을 EKS 클러스터(`hannctl-team3-eks`)에 연결**한다. 이때부터 CloudShell 에서 치는 `kubectl` 명령은 모두 이 클러스터로 간다. 클러스터를 만든 사람(1단계를 실행한 사람)에게는 자동으로 관리자 권한이 있다.
-2. 긴급 정보 화면을 위한 **Namespace · ConfigMap(화면 파일) · Deployment · Service · HPA** 와 재난 재현용 **부하 발생기(loadgen, 평소 0개)** 를 만든다.
+2. 긴급 정보 화면을 위한 **Envoy Gateway · Namespace · ConfigMap(화면 파일) · Deployment · Service · HPA · PDB · 로그 수집기(fluent-bit)** 와 재난 재현용 **부하 발생기(loadgen, 평소 0개)** 를 만든다.
 3. 노드 그룹을 ALB 의 긴급 정보 대상 그룹에 연결해, `/emergency/` 요청이 노드의 30080 포트로 들어오게 한다.
 4. 메인 화면과 긴급 정보 화면이 200 으로 응답하는지 확인하고, 서비스 주소를 `~/team3.env` 에 저장한다.
 
@@ -214,7 +214,7 @@ for i in 1 2 3 4; do curl -s $ALB/emergency/pod; done
 
 지진 소식에 여행자와 가족이 몰리는 상황을 **부하 발생기**로 재현한다. 부하 발생기 Pod 3개가 긴급 정보 화면과 메인 화면에 쉬지 않고 요청을 보낸다.
 
-> **[3조 수정]** `/health` 를 뺀 화면 요청(GET)마다 CPU 를 쓰는 부하용 계산이 있다. k6 는 사용하지 않고 아래 부하 발생기로 부하를 만든다. 이 부하로 EC2 웹 서버가 늘어나는지는 **아직 AWS 에서 확인하지 않았다.**
+> **[3조 수정]** `/health` 를 뺀 화면 요청(GET)마다 CPU 를 쓰는 부하용 계산이 있다. 아래 부하 발생기로 부하를 만든다. 12-10 시험에서는 EC2 웹 서버가 약 12분 만에 2대에서 4대로 늘었고, 부하를 멈춘 뒤 2대로 줄었다.
 
 ```bash
 kubectl -n safetravel scale deploy loadgen --replicas=3
@@ -242,14 +242,14 @@ kubectl -n safetravel get pods -l app=emergency -o wide
 
 ![EKS 콘솔의 Pod 목록](img/04-eks-console-pods.jpg)
 
-이제 **EC2 웹 서버**를 본다. 서버는 CPU 평균 40% 를 넘는 상태가 몇 분 이어져야 늘어난다. 부하를 건 지 5분쯤 지나서 아래 명령을 실행한다(아직 2 이면 1분 뒤 다시 실행).
+이제 **EC2 웹 서버**를 본다. 서버는 CPU 평균 40% 를 넘는 상태가 몇 분 이어져야 늘어난다. 부하를 건 지 10분쯤 지나서 아래 명령을 실행한다(아직 2 이면 1분 뒤 다시 실행).
 
 ```bash
 aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names hannctl-team3-web-asg \
   --query 'AutoScalingGroups[0].{"목표":DesiredCapacity,"현재":length(Instances)}' --output table
 ```
 
-**정상이면** 처음 `목표 2 / 현재 2` 에서, 부하를 건 지 약 5분 뒤 `목표` 가 **3**(부하가 더 크면 4)으로 바뀌고 `현재` 도 따라 늘어난다.
+**정상이면** 처음 `목표 2 / 현재 2` 에서, 부하를 건 지 약 10분 뒤 `목표` 가 **3**(부하가 더 크면 4)으로 바뀌고 `현재` 도 따라 늘어난다.
 
 ![서버 수 확인](img/04-asg-after.jpg)
 
@@ -257,7 +257,7 @@ aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names hannctl-
 
 ![Auto Scaling 활동 기록](img/04-asg-activity.jpg)
 
-> **비교 포인트**: Pod 는 30초~1분 만에 2개에서 8개가 되었지만, 서버는 늘릴지 판단하는 데만 약 5분이 걸리고 새 서버가 부팅하는 시간이 더 든다. 접속이 가장 몰리는 긴급 정보 화면을 EKS 로 분리한 이유다.
+> **비교 포인트**: Pod 는 30초~1분 만에 2개에서 8개가 되었지만, 서버가 4대가 되기까지는 약 12분이 걸렸다. 접속이 가장 몰리는 긴급 정보 화면을 EKS 로 분리한 이유다.
 
 확인이 끝나면 부하를 멈춘다.
 
@@ -493,6 +493,23 @@ bash cleanup.sh
 ![삭제 완료](img/09-cleanup-done.jpg)
 
 > 삭제 중에 CloudShell 연결이 끊겨도 스택 삭제는 AWS 안에서 계속된다. CloudShell 을 다시 열고 `cd ~/team3-safetravel && bash cleanup.sh` 를 한 번 더 실행하면 남은 확인까지 마친다.
+
+---
+
+## 자동 운영 (선택)
+
+**[3조 추가]** 평일 09:05 에 스택을 만들고 `db-setup.sh`·`eks-setup.sh` 를 실행한 뒤, 17:20 에 삭제를 예고하고 17:30 에 지운다. 결과는 메일(SNS)로 알린다. 관리자 계정의 CloudShell 에서 한 번 설치한다.
+
+```bash
+bash automation/setup-scheduler.sh    # 자동 생성·삭제 설치
+bash automation/setup-autoblock.sh    # 반복 공격 IP 자동 차단 설치
+```
+
+오늘 자동 삭제만 건너뛰려면:
+
+```bash
+aws ssm put-parameter --name /hannctl/team3/auto-delete --value off --overwrite
+```
 
 ---
 

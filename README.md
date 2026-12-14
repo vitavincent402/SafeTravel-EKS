@@ -3,8 +3,11 @@
 재난으로 접속이 폭주하고 그 틈에 공격이 들어와도 멈추지 않고, 공격은 탐지한 뒤 차단하는 AWS 인프라를 재현하는 저장소입니다.
 
 - 따라하기: [team3-safetravel/GUIDE.md](team3-safetravel/GUIDE.md)
-- 시나리오: [team3-safetravel/SCENARIO.md](team3-safetravel/SCENARIO.md)
-- 구성: WAF + ALB, EC2 Auto Scaling(메인), Amazon EKS(긴급 정보, HPA), RDS MariaDB, Secrets Manager, CloudWatch Logs · CloudFormation(`stack.yaml`)
+- 시나리오·시연 결과: [team3-safetravel/SCENARIO.md](team3-safetravel/SCENARIO.md)
+- 구성: Route 53, WAF + ALB, EC2 Auto Scaling(메인), Amazon EKS(긴급 정보, Envoy Gateway, HPA), RDS MariaDB, Secrets Manager, SQS(계정 잠금), CloudWatch Logs · CloudFormation(`stack.yaml`)
+- 자동 운영: 평일 09:05 생성, 17:30 삭제(`team3-safetravel/automation/`)
+
+![전체 구조](team3-safetravel/img/architecture.png)
 
 ## 출처
 
@@ -18,9 +21,11 @@
 | `cleanup.sh` | 멘토 저장소 | 앱 전용 DB 비밀 삭제 추가 |
 | `db-setup.sh`, `db-reset.sh` | 3조 작성 | 새 파일 |
 | `create-stack.sh` | 3조 작성 | 인증서·호스팅 영역을 조회해 도메인·HTTPS 포함 스택 생성 |
-| `eks-setup.sh`, `img/` | 멘토 저장소 | 변경 없음 |
+| `eks-setup.sh` | 멘토 저장소 | Envoy Gateway, PDB, 로그 수집기 추가 |
+| `automation/` | 3조 작성 | 자동 생성·삭제, 자동 차단 |
+| `img/` | 멘토 저장소 | 전체 구조도(`architecture.png`) 3조 추가 |
 
-원본과의 차이는 이 저장소의 커밋 기록에서 볼 수 있습니다. 첫 커밋은 원본 그대로이고, 두 번째 커밋이 3조 변경분입니다.
+원본과의 차이는 이 저장소의 커밋 기록에서 볼 수 있습니다. 첫 커밋은 원본 그대로이고, 이후 커밋이 3조 변경분입니다.
 
 ## 팀
 
