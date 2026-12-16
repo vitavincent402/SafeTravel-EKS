@@ -94,9 +94,12 @@ spec:
       labels: { app: emergency }
     spec:
       topologySpreadConstraints:
+        # [3조 추가] 하드 규칙: 두 영역에 반드시 나눔. 비우는 중인 노드는 빼고, 같은 버전 파드끼리만 셈
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: ScheduleAnyway
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          matchLabelKeys: ["pod-template-hash"]
           labelSelector:
             matchLabels: { app: emergency }
       containers:
@@ -113,6 +116,10 @@ spec:
             httpGet: { path: /emergency/healthz, port: 80 }
             periodSeconds: 10
             failureThreshold: 3
+          # [3조 추가] 종료 전 10초 대기: Envoy 목록에서 먼저 빠진 뒤 꺼져서 503 이 안 남
+          lifecycle:
+            preStop:
+              exec: { command: ["sh", "-c", "sleep 10"] }
           volumeMounts:
             - { name: conf, mountPath: /etc/nginx/conf.d }
             - { name: page, mountPath: /usr/share/nginx/html/emergency }
@@ -149,9 +156,12 @@ spec:
         pod:
           labels: { app: envoy-emergency }
           topologySpreadConstraints:
+            # [3조 추가] 하드 규칙: Envoy 2개를 두 영역에 반드시 나눔 (노드 하나가 죽어도 입구가 남음)
             - maxSkew: 1
               topologyKey: topology.kubernetes.io/zone
-              whenUnsatisfiable: ScheduleAnyway
+              whenUnsatisfiable: DoNotSchedule
+              nodeTaintsPolicy: Honor
+              matchLabelKeys: ["pod-template-hash"]
               labelSelector:
                 matchLabels: { app: envoy-emergency }
       envoyPDB:
